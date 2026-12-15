@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <vector>
 #include <float.h>
 #include "misc/blas.h"
@@ -477,75 +478,22 @@ namespace pwmig::pwmigcore
   }
 
 
-  /* This is a messy algorithm that extends the grid from each edge by
-     pad.  There is probably a more compact way to do this, but I did
-     it this way to make it more maintainable - i.e comprehendable.
-
-   This routine is not intended to ever be a library routine, so it
-   does not handle exceptions that could be thrown by the SlownessVectorMatrix
-   class.   In fact, there should not be an exception here unless I made
-   a coding error anyway.*/
+  /* Extend each edge by replicating the nearest unpadded slowness vector. */
   SlownessVectorMatrix pad_svm(const SlownessVectorMatrix& svm, const int pad)
   {
-    int nr,nc,nrp,ncp;
-    nr=svm.rows();
-    nc=svm.columns();
-    nrp=nr+2*pad;
-    ncp=nc+2*pad;
-    SlownessVectorMatrix paddedsvm(nrp,ncp);
-    SlownessVector uij;
-    int i,j,ii,jj;
-    /* First fill the unpadded areas */
-    for(i=0;i<nr;++i)
-      for(j=0;j<nc;++j)
+    const int nr = svm.rows();
+    const int nc = svm.columns();
+    if (pad < 0 || nr <= 0 || nc <= 0)
+      throw MsPASSError("pad_svm: expected a nonempty grid and nonnegative padding",
+                        ErrorSeverity::Invalid);
+    SlownessVectorMatrix padded(nr + 2 * pad, nc + 2 * pad);
+    for (int i = 0; i < padded.rows(); ++i)
     {
-      uij=svm(i,j);
-      paddedsvm(i+pad,j+pad)=uij;
+      const int ii = std::clamp(i - pad, 0, nr - 1);
+      for (int j = 0; j < padded.columns(); ++j)
+        padded.set_slowness(svm(ii, std::clamp(j - pad, 0, nc - 1)), i, j);
     }
-    /* Now fill the corners with the vector from each corner */
-    /* upper left*/
-    uij=svm(0,0);
-    for(i=0;i<pad;++i)
-      for(j=0;j<pad;++j) paddedsvm(i,j)=uij;
-    /* upper right */
-    uij=svm(0,nc-1);
-    for(i=0;i<pad;++i)
-      for(j=pad+nc-1;j<ncp;++j) paddedsvm(i,j)=uij;
-    /* lower left*/
-    uij=svm(nr-1,0);
-    for(i=pad+nr-1;i<nrp;++i)
-      for(j=0;j<pad;++j) paddedsvm(i,j)=uij;
-    /* lower right */
-    uij=svm(nr-1,nc-1);
-    for(i=pad+nr-1;i<nrp;++i)
-      for(j=pad+nc-1;j<ncp;++j) paddedsvm(i,j)=uij;
-    /* Finally do the borders.  Here we extend the value for the adjacent edge.*/
-    /* left border */
-    for(i=pad,ii=0;i<pad+nr;++i,++ii)
-    {
-      uij=svm(ii,0);
-      for(j=0;j<pad;++j) paddedsvm(i,j)=uij;
-    }
-    /* Right border */
-    for(i=pad,ii=0;ii<nr;++i,++ii)
-    {
-      uij=svm(ii,nc-1);
-      for(j=0;j<pad;++j) paddedsvm(i,j+pad+nc)=uij;
-    }
-    /* Top border */
-    for(j=pad,jj=0;jj<nc;++j,++jj)
-    {
-      uij=svm(0,jj);
-      for(i=0;i<pad;++i)
-        paddedsvm(i,j)=uij;
-    }
-    /* Bottom border */
-    for(j=pad,jj=0;jj<nc;++j,++jj)
-    {
-      uij=svm(nr-1,jj);
-      for(i=0;i<pad;++i) paddedsvm(i+pad+nr,j)=uij;
-    }
-    return(paddedsvm);
+    return padded;
   }
 
 
