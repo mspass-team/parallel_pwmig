@@ -36,7 +36,7 @@ dmatrix *compute_local_verticals(GCLgrid& g, dmatrix& path)
   dmatrix& verticals=*vptr;
   for(auto i=0;i<nx;++i)
   {
-    x0_geo = g.ctog(path(0,0),path(1,0),path(2,0));
+    x0_geo = g.ctog(path(0,i),path(1,i),path(2,i));
     x0_geo.r -= DR;
     x0_c = g.gtoc(x0_geo);
     verticals(0,i) = (path(0,i) - x0_c.x1)/DR;
