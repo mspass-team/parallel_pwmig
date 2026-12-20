@@ -269,6 +269,33 @@ m.def("pwstack_ensemble",&pwstack_ensemble,"Run pwstack algorithm on a Seismogra
   py::arg("zdecfac"),
   py::arg("use_3d")
  );
+ using pwmig::pwmigcore::ReceiverTimedPGrid;
+ py::class_<ReceiverTimedPGrid>(m, "ReceiverTimedPGrid",
+     "Copy an incident grid and anchor its P rays at padded receiver arrivals.")
+     .def(py::init<const pwmig::gclgrid::GCLscalarfield3d&,
+                   const std::vector<std::vector<double>>&>(),
+          py::arg("incident"), py::arg("arrival_seconds"))
+     .def(py::pickle(
+         [](const ReceiverTimedPGrid& grid) {
+           return py::make_tuple(grid.snapshot());
+         },
+         [](py::tuple state) {
+           if (state.size() != 1)
+             throw py::value_error("Expected one receiver-timed field");
+           const auto& g = state[0].cast<const pwmig::gclgrid::GCLscalarfield3d&>();
+           if (g.n1 < 2 || g.n2 < 2 || g.n3 < 2 || !g.val)
+             throw py::value_error("Empty receiver-timed field");
+           std::vector<std::vector<double>> times(g.n1, std::vector<double>(g.n2));
+           for (int i = 0; i < g.n1; ++i)
+             for (int j = 0; j < g.n2; ++j)
+               times[i][j] = g.val[i][j][g.n3 - 1];
+           return ReceiverTimedPGrid(g, times);
+         }))
+     .def("migrate", &ReceiverTimedPGrid::migrate,
+          "Migrate one seismogram without a second bottom phase correction.",
+          py::call_guard<py::gil_scoped_release>(),
+          py::arg("pwdata"), py::arg("parent"), py::arg("raygrid"),
+          py::arg("Us3d"), py::arg("Vp1d"), py::arg("Vs1d"), py::arg("control"));
  //m.def("migrate_one_seismogram",&migrate_one_seismogram,"pwmig innermost loop function - projects 3C seismogram data along a ray path",
  m.def("migrate_one_seismogram",static_cast<PWMIGmigrated_seismogram (*)
    (mspass::seismic::Seismogram& pwdata,
@@ -310,6 +337,27 @@ m.def("migrate_component",static_cast<pwmig::gclgrid::PWMIGfielddata (*)
                   pwmig::seispp::VelocityModel_1d&,
                     mspass::utility::Metadata&)>(&migrate_component),
     "Migrate one plane wave component with multithreading defined by Metadata argument",
+  py::call_guard<py::gil_scoped_release>(),
+  py::return_value_policy::copy,
+  py::arg("pwensemble"),
+  py::arg("parent"),
+  py::arg("TPgrid"),
+  py::arg("VPsvm"),
+  py::arg("Us3d"),
+  py::arg("Vp1d"),
+  py::arg("Vs1d"),
+  py::arg("control")
+);
+m.def("migrate_component",static_cast<pwmig::gclgrid::PWMIGfielddata (*)
+  (mspass::seismic::Ensemble<mspass::seismic::Seismogram>& pwdata,
+        pwmig::gclgrid::GCLgrid&,
+          ReceiverTimedPGrid&,
+            pwmig::pwmigcore::SlownessVectorMatrix&,
+              pwmig::gclgrid::GCLscalarfield3d&,
+                pwmig::seispp::VelocityModel_1d&,
+                  pwmig::seispp::VelocityModel_1d&,
+                    mspass::utility::Metadata&)>(&migrate_component),
+    "Migrate one component with direct P arrival times at the receivers",
   py::call_guard<py::gil_scoped_release>(),
   py::return_value_policy::copy,
   py::arg("pwensemble"),

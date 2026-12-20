@@ -1,3 +1,5 @@
+#include <cmath>
+#include <stdexcept>
 #include "mspass/seismic/Seismogram.h"
 #include "mspass/utility/dmatrix.h"
 #include "pwmig/gclgrid/gclgrid.h"
@@ -16,14 +18,14 @@ using INTERPOLATOR1D::linear_vector_regular_to_irregular;
 
 /* The GCL objects can't be const because the the lookup method alters
 the object. */
-PWMIGmigrated_seismogram migrate_one_seismogram(Seismogram& pwdata,
+static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
     GCLgrid& parent,
       GCLscalarfield3d& raygrid,
         GCLscalarfield3d& TPgrid,
            GCLscalarfield3d& Us3d,
              VelocityModel_1d& Vp1d,
                VelocityModel_1d& Vs1d,
-                 Metadata& control)
+                 Metadata& control, bool receiver_timed)
 {
   int k;  // primary depth index in loops.  Defined outside loops for error logging
   int kk;   // used repeatedly as an index in z running the reverse of index k
@@ -121,7 +123,10 @@ PWMIGmigrated_seismogram migrate_one_seismogram(Seismogram& pwdata,
   if (border_pad < 0 || raygrid.n3 < 2 ||
       TPgrid.n1 < 2 || TPgrid.n2 < 2 || TPgrid.n3 < 2 ||
       i >= TPgrid.n1 || j >= TPgrid.n2 ||
-      border_pad >= TPgrid.n1 - i || border_pad >= TPgrid.n2 - j)
+      border_pad >= TPgrid.n1 - i || border_pad >= TPgrid.n2 - j ||
+      (receiver_timed &&
+       (TPgrid.n1 - raygrid.n1 != 2LL * border_pad ||
+        TPgrid.n2 - raygrid.n2 != 2LL * border_pad)))
   {
     result.elog.log_error(algname,
       "S-ray index and border padding do not identify a valid P travel-time grid path",
@@ -177,7 +182,7 @@ PWMIGmigrated_seismogram migrate_one_seismogram(Seismogram& pwdata,
    * Note the ugly border pad construct necessary to account for padding
    * efficiently - avoids a lookup */
   Geographic_point rTP_gp=fetch_TP_point_at_base(TPgrid,i+border_pad,j+border_pad);
-  TPgrid.reset_index();
+  if (!receiver_timed) TPgrid.reset_index();
   /* This is how the slowness vector was set in original pwmig.  Here we pass
   u0 as an arg */
   //SlownessVector u0=svm0(i,j);
@@ -205,6 +210,14 @@ PWMIGmigrated_seismogram migrate_one_seismogram(Seismogram& pwdata,
 
     /* This section used to be a procedure.  Inlined for
     speed during a cleanup June 2012 */
+    // Use the same origin as an independent point query. In a curved
+    // grid the fast cell search can otherwise depend on the previous
+    // S sample (and hence the step size and direction of traversal).
+    if (receiver_timed) {
+      ix1_0 = lookup_origin[0];
+      ix2_0 = lookup_origin[1];
+      ix3_0 = lookup_origin[2];
+    }
     const int error_lookup = TPgrid.parallel_lookup(
       raygrid.x1[i][j][kk], raygrid.x2[i][j][kk], raygrid.x3[i][j][kk],
       ix1_0, ix2_0, ix3_0);
@@ -229,16 +242,18 @@ PWMIGmigrated_seismogram migrate_one_seismogram(Seismogram& pwdata,
     zP[k]=raygrid.depth(i,j,kk);
     vp=Vp1d.getv(zP[k]);
     for(auto l=0;l<3;++l) gradTp(l,k)=nu[l]/vp;
-    try
-    {
-      rxTP_gp0 = get_gp_base_TPx(TPgrid, x_gp, ix1_0, ix2_0, ix3_0);
+    // Arrival times at the surface already include the lateral phase.
+    // Adding a second phase shift at the base would count it twice.
+    double tdelta = 0.0;
+    if (!receiver_timed) {
+      try {
+        rxTP_gp0 = get_gp_base_TPx(TPgrid, x_gp, ix1_0, ix2_0, ix3_0);
+        tdelta = compute_delta_p_term(rxTP_gp0, rTP_gp, u0);
+      } catch (const MsPASSError& serr) {
+        result.elog.log_error(serr);
+        return result;
+      }
     }
-    catch (const MsPASSError& serr)
-    {
-      result.elog.log_error(serr);
-      return result;
-    }
-    const double tdelta = compute_delta_p_term(rxTP_gp0, rTP_gp, u0);
     SPtime[k] = Tpx + Stime[k] + tdelta - Tpr;
   }
 
@@ -311,6 +326,54 @@ std::cout << "Debug migrate_one_seismogram:  "
 << " " << result.dweight.size() << std::endl;
 */
   return result;
+}
+
+PWMIGmigrated_seismogram migrate_one_seismogram(Seismogram& pwdata,
+    GCLgrid& parent,
+      GCLscalarfield3d& raygrid,
+        GCLscalarfield3d& TPgrid,
+           GCLscalarfield3d& Us3d,
+             VelocityModel_1d& Vp1d,
+               VelocityModel_1d& Vs1d,
+                 Metadata& control)
+{
+  return migrate_ray(pwdata, parent, raygrid, TPgrid, Us3d, Vp1d, Vs1d,
+                     control, false);
+}
+
+static const GCLscalarfield3d& checked_incident(const GCLscalarfield3d& g) {
+  // Reject empty grids before entering the GCL deep-copy constructor.
+  if (g.n1 < 2 || g.n2 < 2 || g.n3 < 2 || !g.val)
+    throw std::invalid_argument("Expected a nonempty incident P grid");
+  return g;
+}
+
+ReceiverTimedPGrid::ReceiverTimedPGrid(
+    const GCLscalarfield3d& incident,
+    const std::vector<std::vector<double>>& arrival_seconds)
+    : field(checked_incident(incident)) {
+  if (arrival_seconds.size() != static_cast<size_t>(field.n1))
+    throw std::invalid_argument("Expected a nonempty padded P grid and one time row per i");
+  for (int i = 0; i < field.n1; ++i) {
+    if (arrival_seconds[i].size() != static_cast<size_t>(field.n2))
+      throw std::invalid_argument("Expected one direct P arrival per padded grid node");
+    for (int j = 0; j < field.n2; ++j) {
+      const double shift = arrival_seconds[i][j] - field.val[i][j][field.n3 - 1];
+      for (int k = 0; k < field.n3; ++k) {
+        field.val[i][j][k] += shift;
+        if (!std::isfinite(field.val[i][j][k]))
+          throw std::invalid_argument("Nonfinite direct P or traced time");
+      }
+    }
+  }
+}
+
+PWMIGmigrated_seismogram ReceiverTimedPGrid::migrate(
+    Seismogram& pwdata, GCLgrid& parent, GCLscalarfield3d& raygrid,
+    GCLscalarfield3d& Us3d, VelocityModel_1d& Vp1d, VelocityModel_1d& Vs1d,
+    Metadata& control) {
+  return migrate_ray(pwdata, parent, raygrid, field, Us3d, Vp1d, Vs1d,
+                     control, true);
 }
 
 } // End namespace

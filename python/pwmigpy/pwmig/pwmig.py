@@ -20,6 +20,7 @@ from pwmigpy.ccore.seispp import RayPathSphere
 from pwmigpy.ccore.pwmigcore import (
     SlownessVectorMatrix,
     ComputeIncidentWaveRaygrid,
+    ReceiverTimedPGrid,
     migrate_component,
 )
 from pwmigpy.db.database import vmod1d_dbread_by_name, GCLdbread_by_name
@@ -431,7 +432,7 @@ def BuildSlownessGrid(
                 distance_in_degree=dist,
                 phase_list=phase,
             )
-            if arrivals[0] == 0:
+            if not arrivals or arrivals[0] == 0:
                 message = "BuildSlownessGrid (Fatal):   travel time calculator failed to return a valid model arrival object\n"
                 message += "Grid position {},{} is at epicentral distance={} from source at {},{}\n".format(
                     i, j, dist, source_lat, source_lon
@@ -460,6 +461,37 @@ def BuildSlownessGrid(
             u = SlownessVector(ux, uy, 0.0)
             svm.set_slowness(u, i, j)
     return svm
+
+
+def receiver_timed_p_grid(incident, source_lat, source_lon, source_depth, model="iasp91"):
+    """Anchor every padded P ray to its direct P or Pdiff arrival in seconds.
+
+    Source coordinates are degrees and depth is in km. Use the same TauP
+    model and phase list to build the incident slowness grid. No PP or PKP
+    fallback is permissible for a continuous direct-P boundary.
+    """
+    taup = TauPyModel(model=model)
+    top = incident.n3 - 1
+    times = []
+    for i in range(incident.n1):
+        row = []
+        for j in range(incident.n2):
+            distance_m = gps2dist_azimuth(
+                source_lat,
+                source_lon,
+                math.degrees(incident.lat(i, j, top)),
+                math.degrees(incident.lon(i, j, top)),
+            )[0]
+            arrivals = taup.get_travel_times(
+                source_depth_in_km=source_depth,
+                distance_in_degree=kilometers2degrees(distance_m / 1000.0),
+                phase_list=["P", "Pdiff"],
+            )
+            if not arrivals or not math.isfinite(arrivals[0].time):
+                raise ValueError(f"No direct P or Pdiff arrival at padded node ({i}, {j})")
+            row.append(arrivals[0].time)
+        times.append(row)
+    return ReceiverTimedPGrid(incident, times)
 
 
 def query_by_id(gridid, db, source_id, collection="wf_Seismogram"):
@@ -1054,6 +1086,7 @@ def migrate_event(
     verbose=False,
     dryrun=False,
     monitor_memory=False,
+    receiver_timing=False,
 ):
     """
     Top level map function for pwmig.   pwmig is a "prestack" method
@@ -1069,6 +1102,10 @@ def migrate_event(
     MsPASS collection for source data.   Most data will use telecluster
     unless a nonstandard method is used to assemble the data for processing.
 
+    :param receiver_timing: If True, anchor incident rays at the padded
+      receiver surface with IASP91 P/Pdiff times instead of applying the
+      bottom plane-wave shift. Requires a 1-D model consistent with IASP91
+      and direct arrivals across the entire grid. Defaults to False.
     :param mspass_client:  as he name implies the instance of
       `mspasspy.client.Client` driving this workflow.   The mspass
       client contains a hook for both the database and dask cluster clients.
@@ -1374,8 +1411,11 @@ def migrate_event(
     if verbose:
         t0 = time.time()
         print("Starting to compute incident P wave raygrid volume")
+    if receiver_timing and use3d:
+        raise ValueError("Automatic receiver timing requires a 1-D incident model")
+    phase_options = {"phase": ["P", "Pdiff"]} if receiver_timing else {}
     svm0 = BuildSlownessGrid(
-        parent, source_lat, source_lon, source_depth, verbose=verbose
+        parent, source_lat, source_lon, source_depth, verbose=verbose, **phase_options
     )
     if verbose:
         print(
@@ -1394,6 +1434,8 @@ def migrate_event(
         zdecfac,
         control["use_3d_velocity_model"],
     )
+    if receiver_timing:
+        TPfield = receiver_timed_p_grid(TPfield, source_lat, source_lon, source_depth)
     # this can be deleted now
     del Up3d
     if verbose:
