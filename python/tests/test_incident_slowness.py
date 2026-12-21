@@ -205,12 +205,11 @@ def test_oblique_plane_wave_impulse_recovers_spherical_conversion(
     positive, negative = (np.array(d.migrated_data) for d in traces)
     np.testing.assert_allclose(positive, -negative, atol=1e-12)
     depths = np.array([s.depth(2, 2, k) for k in range(s.n3 - 1, -1, -1)])
-    # For coincident horizontal slownesses, P is more inclined than S.
-    # With the downward S tangent, the native specular frame points its
-    # radial component against the supplied horizontal propagation vector.
-    # Test sign consistency at both depths as well as polarity linearity.
+    # For coincident horizontal slownesses the upgoing P ray is more
+    # inclined than the upgoing S ray.  Positive ENZ radial displacement
+    # projects positively onto the scattering R direction.
     peak = int(np.argmax(np.abs(positive[1])))
-    assert positive[1, peak] < -0.85
+    assert positive[1, peak] > 0.85
     assert abs(positive[0, peak]) < 0.08
     # Allow finite ray-depth sampling and the first-order P time correction.
     assert depths[peak] == pytest.approx(depth, abs=4.0)
@@ -376,3 +375,102 @@ def test_scalar_interpolation_does_not_reuse_weights_from_another_event():
     q.get_value(other)
     assert q.get_value(point) == pytest.approx(second, abs=1e-12)
     assert p.get_value(point) == pytest.approx(first, abs=1e-12)
+
+
+@pytest.mark.parametrize("element", ["svp", "sh", "vertical-svp"])
+@pytest.mark.parametrize("jump", [0.06, -0.06])
+def test_dipping_interface_residual_beam_geometry(monkeypatch, element, jump):
+    from mspasspy.ccore.seismic import SeismogramEnsemble
+    from pwmigpy.ccore.pwmigcore import ReceiverTimedPGrid, migrate_component
+
+    vp, vs, h = 8.0, 4.5, 410.0
+    z = np.arange(0.0, 1501.0, 2.0)
+    radius = EARTH_RADIUS_KM
+    monkeypatch.setitem(globals(), "VELOCITY_DEPTHS", z)
+    monkeypatch.setitem(globals(), "P_SPEED", vp * (1 - z / radius))
+    monkeypatch.setitem(globals(), "S_SPEED", vs * (1 - z / radius))
+    az = np.deg2rad(37.0)
+    p = 0.06 * np.array([np.sin(az), np.cos(az)])
+    s = np.zeros(2) if element == "vertical-svp" else p + [0.014, -0.014]
+    qp = np.sqrt(vp**-2 - p @ p)
+    qs = np.sqrt(vs**-2 - s @ s)
+    kp, ks = np.r_[p, qp], np.r_[s, qs]
+    # Tangential slowness continuity sets the upward interface normal.
+    # These plane wave gradients refer to an Earth-flattened halfspace.
+    normal = ks - kp
+    tangent = np.cross(kp, ks)
+    tangent /= np.linalg.norm(tangent)
+    radial = np.cross(ks * vs, tangent)
+    wave_direction = tangent if element == "sh" else radial
+    desired = 0 if element == "sh" else 1
+    # At the central receiver the P/S lag follows directly from common
+    # phase on the plane at (0,0,-flat_depth). The S ray intersects that
+    # plane off center and generally samples a different physical depth.
+    flat_depth = -radius * np.log1p(-h / radius)
+    lag = (qs - qp) * flat_depth
+    hit_z = flat_depth / (1 + normal[:2] @ s / (qs * normal[2]))
+    hit_h = -radius * np.expm1(-hit_z / radius)
+    parent, pg, _, vp_model, vs_model, cfg = geometry_for_ray(*p)
+    cfg["maximum_depth"] = 760.0
+    cfg["maximum_time_lag"] = 130.0
+    cfg["data_sample_interval"] = 0.225
+    cfg["stack_only"] = True
+    x, y = np.indices((pg.n1, pg.n2)) - pg.n1 // 2
+    boundary = ReceiverTimedPGrid(pg, 85 * (p[0] * x + p[1] * y))
+    time = -2 + 0.05 * np.arange(2501)
+    # Signed incident-wave test vectors. The transverse arm probes the
+    # rotation independently; isotropic planar P incidence alone makes no SH.
+    pulse = np.sign(jump) * np.exp(-0.5 * ((time - lag) / 0.8) ** 2)
+    beam = seismogram(*p, pulse)
+    beam.data = dmatrix(np.outer(wave_direction, pulse))
+    beam["dux"], beam["duy"] = map(float, s - p)
+    ensemble = SeismogramEnsemble(1)
+    ensemble.member.append(beam)
+    ensemble.set_live()
+    conversion = migrate_component(
+        ensemble,
+        parent,
+        boundary,
+        slowness_matrix(np.broadcast_to(p, (5, 5, 2))),
+        GCLscalarfield3d(),
+        vp_model,
+        vs_model,
+        cfg,
+    )
+    assert conversion.elog.size() == 0
+    values = np.asarray(
+        [list(conversion.get_value(2, 2, k)) for k in range(conversion.n3)]
+    )
+    k = int(np.argmax(np.abs(values[:, desired])))
+    assert values[k, desired] * np.sign(jump) > 0.95
+    np.testing.assert_allclose(np.delete(values[k, :3], desired), 0, atol=0.06)
+    assert conversion.depth(2, 2, k) == pytest.approx(hit_h, abs=2.5)
+
+
+def test_vector_field_sum_remaps_different_rays_with_same_dimensions():
+    from pwmigpy.ccore.gclgrid import DoubleVector as FieldVector, GCLvectorfield3d
+
+    ux, uy = 0.052, -0.012
+    parent, _, a, _, vs, _ = geometry_for_ray(ux, uy)
+    b = Build_GCLraygrid(
+        parent,
+        slowness_matrix(np.broadcast_to([uy, -ux], (5, 5, 2))),
+        vs,
+        760.0,
+        260.0,
+        0.45,
+    )
+    assert a.n3 == b.n3
+    left, right = GCLvectorfield3d(a, 1), GCLvectorfield3d(b, 1)
+    left.zero()
+    for i, j, k in np.ndindex(b.n1, b.n2, b.n3):
+        gp = b.geo_coordinates(i, j, k)
+        point = parent.gtoc(gp)
+        right.set_value(FieldVector([point.x1 + 2 * point.x2]), i, j, k)
+    center = (2, 2, a.n3 // 2)
+    point = parent.gtoc(a.geo_coordinates(*center))
+    left += right
+    assert left.get_value(*center)[0] == pytest.approx(
+        point.x1 + 2 * point.x2,
+        abs=0.002,
+    )

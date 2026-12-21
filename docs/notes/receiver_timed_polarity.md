@@ -1,0 +1,48 @@
+# Polarization and residual slowness in P-to-S migration
+
+A plane-wave component from `pwstack_ensemble` stores its east/north slowness
+relative to the P arrival in `dux` and `duy` (seconds per kilometre).
+`migrate_component` takes an incident P slowness matrix and constructs the
+outgoing S matrix by adding the common residual of the live component traces.
+Inputs without either residual key are treated as zero-residual components.
+A mismatched, incomplete, or nonfinite residual pair fails before ray tracing.
+The incident P grid and the legacy base-phase correction still use incident P
+slowness. `migrate_one_seismogram` takes the already constructed S grid.
+
+## Signed native output
+
+Let `P` and `L` be the upgoing P and S unit propagation vectors at the sample.
+The native output is ordered `(T, R, L)`. For nonparallel rays
+`T = unit(P × L)` and `R = L × T`. The R axis is the normalized projection
+of P onto the plane normal to L. The surface rotation follows the upgoing S
+ray azimuth. For a vertical outgoing ray it uses the incident azimuth. For
+parallel local ray vectors the transport-frame transverse is retained because
+no unique scattering plane exists.
+
+The old native specular transform built its intermediate radial axis using a
+downward S tangent but applied it to a surface-rotated radial velocity with
+upward S orientation. It also rotated surface data using the incident P
+azimuth. For horizontal layered models the old R output had the opposite sign
+under the convention above. With nonzero residual slowness the old transform
+mixed the transverse and radial amplitudes, and using the incident ray for
+the S branch placed the image peak at a different location. Recompute
+historical migrated volumes from their original beams and remove any
+display-only sign compensation for the old polarity. A blanket sign change
+on a stored image cannot recover an incorrectly backprojected component.
+
+When combining vector fields, fast node-wise addition is reserved for
+identical node coordinates. Distinct residual S grids are interpolated at the
+physical locations of the destination grid, even when their dimensions and
+reference frames match.
+
+## Verification
+
+The tests in `test_incident_slowness.py` use signed input displacements
+and independently constructed dipping planes and phase delays to check the
+native migration direction and depth. Transverse-polarized and vertical S
+cases check the surface transport and singular limit. The tests estimate
+depth at each S ray/plane intersection. A tilted interface's centre depth
+is different from the depth sampled by a nonvertical S ray.
+
+These checks address path geometry and signed polarization. The legacy
+absolute GRT amplitude weighting is separate.

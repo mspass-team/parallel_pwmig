@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <stdio.h>
 #include <float.h>
 #include <sstream>
@@ -533,12 +534,19 @@ GCLvectorfield3d& GCLvectorfield3d::operator+=(const GCLvectorfield3d& g)
 		remap=false;
 	else
 		remap=true;
-  if( !remap && (this->n1 == g.n1) && (this->n2 == g.n2) && (this->n3 == g.n3) 
-        && (this->nv == g.nv) )
+  // Frame equality only compares origin and orientation.  Beams with
+  // different S azimuths can have the same shape but different node locations.
+  bool same_nodes=false;
+  if(!remap && n1==g.n1 && n2==g.n2 && n3==g.n3 && nv==g.nv
+       && n1>0 && n2>0 && n3>0)
   {
-    /* Fast copy possible if all sizes are equal. There is a tiny chance two 
-     * grids with identical sizes and the same origin (remap true) shouldn't 
-     * be merged but not a concern in this package. */
+    const auto count=static_cast<size_t>(n1)*n2*n3;
+    same_nodes=std::equal(x1[0][0],x1[0][0]+count,g.x1[0][0])
+      && std::equal(x2[0][0],x2[0][0]+count,g.x2[0][0])
+      && std::equal(x3[0][0],x3[0][0]+count,g.x3[0][0]);
+  }
+  if(same_nodes)
+  {
     double *lhsptr,*rhsptr;
     lhsptr = ***this->val;
     rhsptr = ***g.val;
@@ -587,7 +595,7 @@ GCLvectorfield3d& GCLvectorfield3d::operator+=(const GCLvectorfield3d& g)
   					/* this means the search failed.  To assure it isn't a nonconvergence
   					problem from an inappropriate starting point we try again
   					iterating from the lookup origin   */
-  					origin_index=this->get_lookup_origin();
+					origin_index=g.get_lookup_origin();
   					ix1=origin_index[0];
   					ix2=origin_index[1];
   					ix3=origin_index[2];

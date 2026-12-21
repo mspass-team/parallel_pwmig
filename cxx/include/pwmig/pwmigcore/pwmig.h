@@ -123,11 +123,12 @@ class ReceiverTimedPGrid {
 /*! Multithreaded function to migrate one plane wave component.
 
 This function takes input assumed to be contained in the input ThreeComponentEnsemble
-defining data for one plane wave as output by pwstack.  I uses a ray-based
-algorithm to backproject each datum onto a ray path computed from the slowness
-vector and the input S wave velocity model.  The output of each such operation
-is a Seismogram like object that is then copied into the PWMIGfielddata grid
-at the correct index grid position.
+defining data for one plane wave as output by pwstack.  VPsvm is the incident P
+slowness grid.  Live traces must share the same finite residual slowness
+metadata pair (dux, duy), with both keys absent for a zero-residual beam.
+The function backprojects each trace on an S ray with slowness equal to the
+local incident slowness plus this residual and returns the native ray-grid
+image and its per-sample weights.
 */
 pwmig::gclgrid::PWMIGfielddata migrate_component(
   mspass::seismic::ThreeComponentEnsemble& d,
