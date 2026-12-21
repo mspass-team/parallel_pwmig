@@ -29,12 +29,11 @@ PWMIGfielddata& PWMIGfielddata::operator=(const PWMIGfielddata& parent)
 std::mutex elog_lock;
 void PWMIGfielddata::accumulate(const pwmig::pwmigcore::PWMIGmigrated_seismogram& d)
 {
-  size_t i,j,n3(0);   // initializing to zero to assure 0 is returned for dead data
   if(d.live)
   {
-    i=d.ix1;
-    j=d.ix2;
-    n3=this->n3;
+    const auto i=d.ix1;
+    const auto j=d.ix2;
+    const size_t n3=this->n3;
     if( (n3!=d.dweight.size()) || (n3!=d.domega.size()) || (n3!=d.migrated_data.columns()))
     {
       stringstream ss;
@@ -46,7 +45,7 @@ void PWMIGfielddata::accumulate(const pwmig::pwmigcore::PWMIGmigrated_seismogram
       throw MsPASSError(ss.str(),ErrorSeverity::Fatal);
     }
     size_t k,kk;
-    for(k=0,kk=this->n3-1;k<this->n3;++k,--kk)
+    for(k=0,kk=n3-1;k<n3;++k,--kk)
     {
       for(size_t l=0;l<3;++l)
       {
@@ -59,16 +58,15 @@ void PWMIGfielddata::accumulate(const pwmig::pwmigcore::PWMIGmigrated_seismogram
   }
   if(d.elog.size()>0)
   {
-    elog_lock.lock();
+    const std::lock_guard<std::mutex> lock(elog_lock);
     list<LogData> logdata=d.elog.get_error_log();
     for(auto lptr=logdata.begin();lptr!=logdata.end();++lptr)
     {
       stringstream ss;
-      ss << "Migrated data with ix1="<<i<<" and ix2="<<j<<" contained the following error message:"<<endl
+      ss << "Migrated data with ix1="<<d.ix1<<" and ix2="<<d.ix2<<" contained the following error message:"<<endl
           << lptr->message<<endl;
       this->elog.log_error(lptr->algorithm,string(ss.str()),lptr->badness);
     }
-    elog_lock.unlock();
   }
 }
 

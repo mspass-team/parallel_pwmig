@@ -4,7 +4,7 @@ import pickle
 
 import numpy as np
 import pytest
-from distributed import Client, LocalCluster
+from distributed import Client, Future, LocalCluster
 
 from pwmigpy.ccore.gclgrid import DoubleVector, GCLvectorfield3d
 from pwmigpy.ccore.pwmigcore import Build_GCLraygrid
@@ -12,7 +12,8 @@ from pwmigpy.pwmig import pwmig
 from test_incident_slowness import geometry_for_ray, slowness_matrix
 
 
-def test_completed_and_saved_components_use_common_grid(tmp_path):
+@pytest.mark.parametrize("processes", [False, True])
+def test_completed_and_saved_components_use_common_grid(tmp_path, processes):
     parent, _, output, _, vs, _ = geometry_for_ray(0.052, -0.012)
     folded = []
     for slow in ((0.052, -0.012), (-0.012, -0.052)):
@@ -45,8 +46,8 @@ def test_completed_and_saved_components_use_common_grid(tmp_path):
             pickle.dump(field, out_file)
         paths.append(path)
     with LocalCluster(
-        protocol="inproc",
-        processes=False,
+        protocol="tcp" if processes else "inproc",
+        processes=processes,
         n_workers=1,
         threads_per_worker=2,
         dashboard_address=None,
@@ -61,6 +62,17 @@ def test_completed_and_saved_components_use_common_grid(tmp_path):
         ]
         files = pwmig._sum_completed_components(client, GCLvectorfield3d(out), saved)
         assert client.gather(prototype).get_value(2, 2, out.n3 // 2)[0] == 0
+
+        # A scratch file may carry earlier components. Replay must use the
+        # submitted byte offsets, not take the first N objects in the file.
+        stale = tmp_path / "stale.pkl"
+        stale_field = GCLvectorfield3d(folded[0])
+        stale_field.zero()
+        assert pwmig.safe_append(stale, stale_field) == 0
+        offsets = [pwmig.safe_append(stale, field) for field in folded]
+        indexed = pwmig.sum_components_by_file(
+            client, GCLvectorfield3d(out), [({}, stale, offset) for offset in offsets]
+        )
     k = out.n3 // 2
     center = out.geo_coordinates(2, 2, k)
     position = parent.gtoc(center)
@@ -68,6 +80,7 @@ def test_completed_and_saved_components_use_common_grid(tmp_path):
     assert np.isclose(serial.get_value(2, 2, k)[0], expected, atol=0.002)
     assert list(memory.get_value(2, 2, k)) == list(serial.get_value(2, 2, k))
     assert list(files.get_value(2, 2, k)) == list(serial.get_value(2, 2, k))
+    assert list(indexed.get_value(2, 2, k)) == list(serial.get_value(2, 2, k))
     assert out.get_value(2, 2, k)[0] == 0
 
 
@@ -194,22 +207,45 @@ def test_migrate_event_routes_memory_and_disk_components(
         dashboard_address=None,
     ) as cluster, Client(cluster) as client:
         client.run(set_dbclient)
-        memory = run(client, True, False)
-        disk_queries = []
+        submitted_queries = []
+        unreleased = set()
         submit = client.submit
+        release = Future.release
 
         def recording_submit(function, *args, **kwargs):
+            future = submit(function, *args, **kwargs)
             if function is pwmig._migrate_component_parallel:
-                disk_queries.append(args[0])
-            return submit(function, *args, **kwargs)
+                submitted_queries.append(args[0])
+                unreleased.add(future.key)
+                assert len(unreleased) <= submit_window
+            return future
+
+        def recording_release(future):
+            unreleased.discard(future.key)
+            return release(future)
 
         with monkeypatch.context() as changes:
             changes.setattr(client, "submit", recording_submit)
+            changes.setattr(Future, "release", recording_release)
+            memory = run(client, True, False)
+            assert not unreleased
             disk = run(client, True, True)
-    # Inspect the original objects after submission to detect mutable query
-    # reuse even if Dask serialized each argument before the next mutation.
-    assert [query["gridid"] for query in disk_queries] == [0, 1]
+            assert not unreleased
+    # Inspect the original objects to detect mutable query reuse, even if
+    # Dask serialized each argument before the next mutation.
+    assert [query["gridid"] for query in submitted_queries] == [0, 1, 0, 1]
     for image in (serial, memory, disk):
         assert image.name == "regular-image"
         np.testing.assert_allclose(center_column(image), center_column(ref), atol=1e-11)
     assert not list(tmp_path.iterdir())
+
+
+def test_accumulator_handles_empty_and_rejects_mismatched_components():
+    _, _, geometry, _, _, _ = geometry_for_ray(0.052, -0.012)
+    output = GCLvectorfield3d(geometry, 5)
+    output.zero()
+    output += GCLvectorfield3d()
+    assert list(output.get_value(2, 2, output.n3 // 2)) == [0.0] * 5
+
+    with pytest.raises(RuntimeError, match="different component counts"):
+        output += GCLvectorfield3d(geometry, 1)

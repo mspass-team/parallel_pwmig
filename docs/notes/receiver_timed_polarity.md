@@ -46,3 +46,16 @@ is different from the depth sampled by a nonvertical S ray.
 
 These checks address path geometry and signed polarization. The legacy
 absolute GRT amplitude weighting is separate.
+
+## Event image accumulation
+
+Serial and distributed migration fold each residual beam onto the configured
+image grid. Distinct ray grids can have the same shape and coordinate frame
+with different node positions. Node-by-node addition is valid only when their
+locations also match. The parallel event driver respects the same configured
+`sliding_window_size` for in-memory and scratch-backed processing.
+
+Scratch components from different invocations use separate files. The
+event index retains its usual name and records the byte offsets needed to read
+each component. Replaying a saved index adds its selected records on the
+configured image geometry.

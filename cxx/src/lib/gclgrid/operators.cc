@@ -519,6 +519,10 @@ GCLscalarfield3d& GCLscalarfield3d::operator+=(const GCLscalarfield3d& g)
 
 GCLvectorfield3d& GCLvectorfield3d::operator+=(const GCLvectorfield3d& g)
 {
+  if(val==nullptr || g.val==nullptr)
+    return *this;
+  if(nv!=g.nv)
+    throw GCLgridError("Cannot sum vector fields with different component counts");
 	int i,j,k,l;
 	double *valnew;
 	int err;
@@ -537,7 +541,7 @@ GCLvectorfield3d& GCLvectorfield3d::operator+=(const GCLvectorfield3d& g)
   // Frame equality only compares origin and orientation.  Beams with
   // different S azimuths can have the same shape but different node locations.
   bool same_nodes=false;
-  if(!remap && n1==g.n1 && n2==g.n2 && n3==g.n3 && nv==g.nv
+  if(!remap && n1==g.n1 && n2==g.n2 && n3==g.n3
        && n1>0 && n2>0 && n3>0)
   {
     const auto count=static_cast<size_t>(n1)*n2*n3;

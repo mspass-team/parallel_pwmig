@@ -13,7 +13,6 @@
 #include "pwmig/seispp/VelocityModel_1d.h"
 #include "pwmig/pwmigcore/PWMIGmigrated_seismogram.h"
 #include "pwmig/pwmigcore/pwmig.h"
-#include "pwmig/pwmigcore/PWMIGmigrated_seismogram.h"
 #include "pwmig/pwmigcore/SlownessVectorMatrix.h"
 
 namespace pwmig::pwmigcore

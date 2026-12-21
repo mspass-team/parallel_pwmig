@@ -1,4 +1,5 @@
 #include <cmath>
+#include <memory>
 #include <stdexcept>
 #include "mspass/seismic/Seismogram.h"
 #include "mspass/utility/dmatrix.h"
@@ -16,8 +17,7 @@ using namespace pwmig::gclgrid;
 using namespace pwmig::seispp;
 using INTERPOLATOR1D::linear_vector_regular_to_irregular;
 
-/* The GCL objects can't be const because the the lookup method alters
-the object. */
+/* The GCL interfaces include legacy non-const point queries. */
 static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
     GCLgrid& parent,
       GCLscalarfield3d& raygrid,
@@ -35,7 +35,6 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
   if(pwdata.dead())
   {
     PWMIGmigrated_seismogram deadguy;
-    deadguy.elog=pwdata.elog;
     if(pwdata.is_defined("ix1"))
     {
       deadguy.ix1=pwdata.get_int("ix1");
@@ -182,7 +181,6 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
    * Note the ugly border pad construct necessary to account for padding
    * efficiently - avoids a lookup */
   Geographic_point rTP_gp=fetch_TP_point_at_base(TPgrid,i+border_pad,j+border_pad);
-  if (!receiver_timed) TPgrid.reset_index();
   /* This is how the slowness vector was set in original pwmig.  Here we pass
   u0 as an arg */
   //SlownessVector u0=svm0(i,j);
@@ -271,14 +269,13 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
   // ray point in space.
   //
   //cout << "Calling extract gridline with i,j,n3="<<i<<", "<<j<<", "<<n3<<endl;
-  dmatrix *pathptr=extract_gridline(raygrid,i,j,raygrid.n3-1,3,true);
+  const std::unique_ptr<dmatrix> path(
+    extract_gridline(raygrid,i,j,raygrid.n3-1,3,true));
   /* Old version used ustack here.  This is more correct as that is an
   approximation.  that was an error in the old version that could create
   a small difference for a test data set comparison */
-  Ray_Transformation_Operator trans_operator(parent,*pathptr,u0.azimuth(),nup);
+  Ray_Transformation_Operator trans_operator(parent,*path,u0.azimuth(),nup);
   result.migrated_data=trans_operator.apply(result.migrated_data);
-  // done with these now
-  delete pathptr;
   /*
   std::cout << "Debug migrate_one_seismogram:  "
   << "Entered weight computation block with stack_only="<<stack_only<<endl;
