@@ -41,6 +41,7 @@ def test_weighted_power_and_coherence_preserve_sign():
 
 def test_quadrature_coherence_and_dask_reduction():
     distributed = pytest.importorskip("distributed")
+    bag = pytest.importorskip("dask.bag")
     a = event([[1.0], [1.0]], [1], "a", [[0.0], [0.0]])
     b = event([[0.0], [-1.0]], [1], "b", [[1.0], [0.0]])
     with (
@@ -52,8 +53,8 @@ def test_quadrature_coherence_and_dask_reduction():
         ) as cluster,
         distributed.Client(cluster, timeout=20) as client,
     ):
-        parts = client.scatter([a, b], broadcast=False)
-        actual = client.submit(FrequencyStack.merge, *parts).result().images()
+        events = bag.from_sequence([a, b], partition_size=1)
+        actual = events.fold(FrequencyStack.merge).compute(scheduler=client).images()
     np.testing.assert_array_equal(actual.signed, [[0.5], [0.0]])
     np.testing.assert_array_equal(actual.quadrature, [[0.5], [0.0]])
     np.testing.assert_array_equal(actual.event_power, [[1.0], [1.0]])

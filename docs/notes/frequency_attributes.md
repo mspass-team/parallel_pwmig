@@ -1,8 +1,44 @@
 # Frequency-resolved PWMIG attributes
 
-Use `pwmigpy.pwmig.frequency.migrate_bands` to migrate one event's preshaped bands. Pass a mapping from band labels to ordered sequences of native residual-slowness beam ensembles. The native kernel handles signs, clock, incident P field, propagation, and remapping onto the requested output grid. The wrapper checks identical beam membership, geometry and relative clocks across bands, then requires the same solid-angle coverage after migration. The selected scalar component defaults to signed radial. Use `solid_angle_cutoff` to apply a shared positive-coverage mask.
+Use [receiver-timed event migration](receiver_timing.md) for a single
+shaped RF product. To compare several bands, shape copies of the same
+RFs and use the same pseudostation and residual-slowness grids during
+plane-wave stacking. Keep the processing choices that define the input
+support and normalization fixed. Pass the resulting native beam
+ensembles to `migrate_bands` in the same order for every band.
 
-Pass already migrated event numerators from an equivalent signed replay to the same reducer:
+```python
+from pwmigpy.pwmig.frequency import FrequencyStack, migrate_bands
+
+def migrate(event):
+    return migrate_bands(
+        {"low": event.low_beams, "high": event.high_beams},
+        event.parent_grid,
+        event.incident_p_grid,
+        event.incident_slowness,
+        event.s_perturbation,
+        event.vp,
+        event.vs,
+        event.control,
+        event.output_grid,
+        event_id=event.source_id,
+        grid_id="fixed-coordinate-and-depth-grid",
+    )
+
+images = event_bag.map(migrate).fold(FrequencyStack.merge).compute().images()
+```
+
+Each band value is a sequence of `ThreeComponentEnsemble` objects, one
+per residual component. Use relative clocks and retain the pseudostation
+indices and beam metadata from plane-wave stacking. The native kernel
+preserves [signed T/R/L output](receiver_timed_polarity.md) and remaps
+onto the common output grid. The wrapper checks equal beam membership,
+geometry, relative clocks and solid-angle coverage across bands.
+The default component is radial. Use `solid_angle_cutoff` for a common
+positive-coverage mask.
+
+Equivalently, reduce signed numerators and solid-angle arrays saved by a
+prior migration run.
 
 ```python
 from pwmigpy.pwmig.frequency import FrequencyStack
