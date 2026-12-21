@@ -6,7 +6,7 @@ import pytest
 from mspasspy.ccore.seismic import Seismogram, SeismogramEnsemble
 from pwmigpy.ccore.gclgrid import GCLscalarfield3d, GCLvectorfield3d, extract_data_array
 from pwmigpy.ccore.pwmigcore import ReceiverTimedPGrid, migrate_component
-from pwmigpy.pwmig.frequency import FrequencyStack, migrate_bands
+from pwmigpy.pwmig.frequency import FrequencyStack, fit_band_weights, migrate_bands
 
 from test_incident_slowness import geometry_for_ray, seismogram, slowness_matrix
 
@@ -105,3 +105,51 @@ def test_frequency_native_radial_parity_and_clock_guard():
     components["negative"][0].member[0].t0 += 0.025
     with pytest.raises(ValueError, match="clocks"):
         migrate_bands(components, *geometry, event_id="bad", grid_id="fixture")
+
+
+def test_band_fit_pairs_masks_and_profiles_scalar_gain():
+    masks = np.array([[True, True], [True, False], [False, False]])
+    a = np.array([[1.0, 0.0], [3.0, 1.0], [88.0, 2.0]])
+    b = np.array([[4.0, 0.0], [2.0, 3.0], [2.0, 1.0]])
+    w0 = np.array([[2.0, 1.0], [1.0, 1.0], [0.0, 0.0]])
+    w1 = np.array([[1.0, 1.0], [4.0, 2.0], [2.0, 3.0]])
+
+    def stack(base, band, weight, key):
+        return FrequencyStack.from_event(
+            ("baseline", "band"),
+            np.stack([base, band]) * weight,
+            weight,
+            event_id=key,
+            grid_id="wrapped-section",
+        )
+
+    for desired, optimum in ((0.4, 0.4), (1.5, 1.0)):
+        # Both held directions predict the same coefficient after removing
+        # separate offsets at each depth. The third node has no paired support.
+        left = stack(a, a + (b - a) / desired + [4, 17], w0, "left")
+        right = stack(b, b + (a - b) / desired + [-8, 33], w1, "right")
+        fit = fit_band_weights(
+            (left, right), "baseline", ["band"], mask=masks, center_axis=0
+        )
+        assert fit["gain"] == 1
+        assert fit["weights"] == pytest.approx({"band": optimum})
+        assert fit["baseline_weight"] == pytest.approx(1 - optimum, abs=1e-12)
+        assert fit["training_loss_ratio"] == pytest.approx(
+            (1 - optimum / desired) ** 2, abs=1e-12
+        )
+        assert [d["paired_samples"] for d in fit["diagnostics"]] == [3, 3]
+        assert [d["baseline_sse"] for d in fit["diagnostics"]] == pytest.approx([9, 9])
+    with pytest.raises(ValueError, match="disjoint"):
+        fit_band_weights((left, left), "baseline", ["band"])
+
+    # With identical band and baseline arms, gain alone is identifiable.
+    left = stack(a, a, w0, "left")
+    right = stack(2 * a, 2 * a, w1, "right")
+    fit = fit_band_weights(
+        (left, right), "baseline", ["band"], mask=masks, fit_gain=True
+    )
+    assert fit["gain"] == pytest.approx(0.8)
+    assert fit["baseline_only_gain"] == pytest.approx(0.8)
+    assert fit["training_loss_ratio"] == pytest.approx(0.9)
+    assert fit["baseline_only_loss_ratio"] == pytest.approx(0.9)
+    assert fit["baseline_weight"] + fit["weights"]["band"] == pytest.approx(1)

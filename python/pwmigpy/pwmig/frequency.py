@@ -307,3 +307,183 @@ def migrate_bands(
         grid_id=grid_id,
         quadrature=imag,
     )
+
+
+def fit_band_weights(
+    sectors,
+    baseline,
+    bands,
+    *,
+    mask=None,
+    center_axis=None,
+    fit_gain=False,
+):
+    """Fit band mixing weights using only supplied training sectors.
+
+    Each named band image is a full prediction including the baseline.
+    For each training fold, predict its held sector's baseline from the
+    other sectors' signed, coverage-normalized images. A common boolean
+    mask is applied for scoring. Optional centering averages over one
+    unbanded grid axis using the paired positive-coverage cells before
+    applying the scoring mask. Depth-specific means therefore stay
+    separate when centering a (node, depth) grid over axis zero.
+
+    Average fold losses divided by their unadjusted prediction SSE. By
+    default, fit nonnegative band weights whose sum is at most one. With
+    fit_gain=True, optimize nonnegative coefficients on the baseline and
+    all band predictions and report their sum separately as the gain.
+    Report the scalar-only baseline fit under the same fold metric.
+
+    Sectors must contain disjoint event IDs. For independent validation,
+    users must hold out separate sectors and call this function only on
+    the training set. The returned training loss describes fitting.
+    """
+    from scipy.optimize import minimize
+
+    sectors = tuple(sectors)
+    if len(sectors) < 2 or not all(isinstance(s, FrequencyStack) for s in sectors):
+        raise ValueError("expected at least two training FrequencyStack sectors")
+    names = sectors[0].bands
+    grid = sectors[0].weight.shape
+    bands = tuple(bands) if not isinstance(bands, str) else (bands,)
+    if (
+        not bands
+        or len(bands) != len(set(bands))
+        or baseline in bands
+        or baseline not in names
+        or any(b not in names for b in bands)
+    ):
+        raise ValueError("select separate baseline and unique available bands")
+    order = [names.index(baseline), *(names.index(b) for b in bands)]
+    seen = set()
+    for sector in sectors:
+        if (
+            sector.bands != names
+            or sector.grid_id != sectors[0].grid_id
+            or sector.weight.shape != grid
+        ):
+            raise ValueError("training sectors must share the same bands and grid")
+        if not sector.event_ids or not seen.isdisjoint(sector.event_ids):
+            raise ValueError("training sectors must have disjoint event IDs")
+        seen.update(sector.event_ids)
+    if center_axis is not None:
+        if (
+            not isinstance(center_axis, Integral)
+            or isinstance(center_axis, (bool, np.bool_))
+            or not -len(grid) <= center_axis < len(grid)
+        ):
+            raise ValueError("center_axis must identify one unbanded grid axis")
+        center_axis %= len(grid)
+    if mask is not None:
+        mask = np.asarray(mask)
+        if mask.dtype.kind != "b":
+            raise ValueError("mask must be boolean")
+        mask = np.broadcast_to(mask, grid)
+
+    def terms(held, others):
+        weight = sum(s.weight for s in others)
+        paired = (weight > 0) & (held.weight > 0)
+        selected = paired if mask is None else paired & mask
+        if not selected.any():
+            raise ValueError("training fold has no paired support after masking")
+        raw = sum(s.numerator[order] for s in others)
+        maps = np.divide(raw, weight, out=np.zeros_like(raw), where=paired)
+        observed = np.divide(
+            held.numerator[order[0]], held.weight, out=np.zeros(grid), where=paired
+        )
+        if center_axis is not None:
+            count = np.maximum(paired.sum(axis=center_axis, keepdims=True), 1)
+            maps -= maps.sum(axis=center_axis + 1, keepdims=True) / count
+            observed -= observed.sum(axis=center_axis, keepdims=True) / count
+
+        maps, observed = maps[:, selected], observed[selected]
+        residual = observed - maps[0]
+        scale = np.linalg.norm(residual)
+        if not np.isfinite(scale) or scale <= 0:
+            raise ValueError("training fold needs positive unadjusted residual SSE")
+        base, y = maps[0] / scale, observed / scale
+        scalar = np.array([base @ base, base @ y, y @ y])
+        if fit_gain:
+            design, target = maps / scale, y
+        else:
+            design, target = (maps[1:] - maps[0]) / scale, residual / scale
+        return (
+            design @ design.T,
+            design @ target,
+            target @ target,
+            scalar,
+            dict(
+                event_ids=tuple(sorted(held.event_ids)),
+                paired_samples=int(selected.sum()),
+                baseline_sse=float(scale**2),
+            ),
+        )
+
+    folds = [
+        terms(held, sectors[:i] + sectors[i + 1 :]) for i, held in enumerate(sectors)
+    ]
+    matrices, rhs, _, baseline_terms, _ = zip(*folds)
+    H, b, scalar = (
+        np.mean(values, axis=0) for values in (matrices, rhs, baseline_terms)
+    )
+    if not all(np.isfinite(v).all() for v in (H, b, scalar)):
+        raise ValueError("nonfinite normalized band equations")
+
+    def objective(m):
+        return m @ H @ m - 2 * m @ b
+
+    initial = np.zeros(len(b))
+    constraints = ()
+    if fit_gain:
+        initial[0] = 1
+    else:
+        constraints = (
+            {
+                "type": "ineq",
+                "fun": lambda m: 1 - m.sum(),
+                "jac": lambda m: -np.ones_like(m),
+            },
+        )
+    result = minimize(
+        objective,
+        initial,
+        jac=lambda m: 2 * (H @ m - b),
+        method="SLSQP",
+        bounds=[(0, None)] * len(b),
+        constraints=constraints,
+        options={"ftol": 1e-12, "maxiter": 500},
+    )
+    if not result.success:
+        raise RuntimeError(f"band-weight fit failed: {result.message}")
+    coefficients = np.maximum(result.x, 0)
+    mass = coefficients.sum()
+    if fit_gain:
+        gain = float(mass)
+        weights = coefficients / gain if gain else np.r_[1.0, np.zeros(len(bands))]
+        baseline_weight, band_weights = weights[0], weights[1:]
+    else:
+        if mass > 1:
+            coefficients /= mass
+        gain, band_weights = 1.0, coefficients
+        baseline_weight = max(0.0, 1 - coefficients.sum())
+
+    base2, base_y, y2 = scalar
+    baseline_gain = max(0.0, base_y / base2) if base2 > 0 else 1.0
+    baseline_loss = max(0.0, y2 - 2 * baseline_gain * base_y + baseline_gain**2 * base2)
+    diagnostics = []
+    for h, rhs, residual, _, row in folds:
+        loss = max(
+            0.0, residual - 2 * coefficients @ rhs + coefficients @ h @ coefficients
+        )
+        diagnostics.append(dict(**row, training_loss_ratio=float(loss)))
+    return dict(
+        weights=dict(zip(bands, map(float, band_weights), strict=True)),
+        baseline_weight=float(baseline_weight),
+        gain=gain,
+        baseline_only_gain=float(baseline_gain),
+        baseline_only_loss_ratio=float(baseline_loss),
+        training_loss_ratio=float(
+            np.mean([d["training_loss_ratio"] for d in diagnostics])
+        ),
+        diagnostics=diagnostics,
+    )
