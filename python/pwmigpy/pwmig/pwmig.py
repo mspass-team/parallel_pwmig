@@ -926,6 +926,10 @@ def sum_scratch_file_content(
         ddist.print("Working on data for file=", filename)
         ddist.print("Number of objects to accumulate=", Ndata)
         t0 = time.time()
+    # Dask can reuse the same scattered prototype for multiple file tasks.
+    # Give each file its own accumulator so partial sums do not leak.
+    migimage = GCLvectorfield3d(migimage)
+    migimage.zero()
     with open(filename, "rb") as fh:
         for i in range(Ndata):
             raygrid = pickle.load(fh)
@@ -935,6 +939,20 @@ def sum_scratch_file_content(
         ddist.print(
             "Finished processing file=", filename, " Elapsed time=", time.time() - t0
         )
+    return migimage
+
+
+def _sum_completed_components(dask_client, migimage, futures):
+    """Accumulate completed ray grids onto the configured image nodes."""
+    pending = set(futures)
+    try:
+        for future in ddist.as_completed(futures):
+            migimage += future.result()
+            dask_client.cancel(future)
+            pending.remove(future)
+    finally:
+        if pending:
+            dask_client.cancel(list(pending))
     return migimage
 
 
@@ -975,19 +993,14 @@ def sum_components_by_file(
             filesizes[dfile] += 1
         else:
             filesizes[dfile] = 1
-    f_migimage = dask_client.scatter(migimage, broadcast=True)
+    f_migimage = dask_client.scatter(migimage, broadcast=True, hash=False)
     flist = list()
     for k in filesizes.keys():
         f = dask_client.submit(
             sum_scratch_file_content, k, filesizes[k], f_migimage, verbose=verbose
         )
         flist.append(f)
-    seq = ddist.as_completed(flist)
-    for f in seq:
-        fimage = f.result()
-        migimage += fimage
-        del fimage
-    return migimage
+    return _sum_completed_components(dask_client, migimage, flist)
 
 
 def delete_scratch_files(index) -> int:
@@ -1454,14 +1467,16 @@ def migrate_event(
         # scatter returns after the data is at the scheduler but not
         # all the workers
         dask_client.wait_for_workers(num_workers, timeout=300)
-        f_parent = dask_client.scatter(parent, broadcast=True)
-        f_TPfield = dask_client.scatter(TPfield, broadcast=True)
-        f_svm0 = dask_client.scatter(svm0, broadcast=True)
-        f_Us3d = dask_client.scatter(Us3d, broadcast=True)
-        f_Vp1d = dask_client.scatter(Vp1d, broadcast=True)
-        f_Vs1d = dask_client.scatter(Vs1d, broadcast=True)
+        # Give each invocation task-local scheduler keys. Reusing hashed
+        # geometry keys can race with release of a previous event's futures.
+        f_parent = dask_client.scatter(parent, broadcast=True, hash=False)
+        f_TPfield = dask_client.scatter(TPfield, broadcast=True, hash=False)
+        f_svm0 = dask_client.scatter(svm0, broadcast=True, hash=False)
+        f_Us3d = dask_client.scatter(Us3d, broadcast=True, hash=False)
+        f_Vp1d = dask_client.scatter(Vp1d, broadcast=True, hash=False)
+        f_Vs1d = dask_client.scatter(Vs1d, broadcast=True, hash=False)
         # this one isn't that large but probably better pushed this way
-        f_control = dask_client.scatter(control, broadcast=True)
+        f_control = dask_client.scatter(control, broadcast=True, hash=False)
         if verbose:
             print("Time to send common data to all workers=", time.time() - t0_scatter)
         t0_process = time.time()
@@ -1471,12 +1486,11 @@ def migrate_event(
             N_q = len(gridid_list)
             i_q = 0
             for gridid in gridid_list:
-                query["gridid"] = gridid
                 if verbose:
                     print("Submitting data for gridid=", gridid, " for processing")
                 f = dask_client.submit(
                     _migrate_component_parallel,
-                    query,
+                    {**query, "gridid": gridid},
                     db.name,
                     f_parent,
                     f_TPfield,
@@ -1525,10 +1539,9 @@ def migrate_event(
                             gridid_list[i_q],
                             " for processing",
                         )
-                    query["gridid"] = gridid_list[i_q]
                     new_f = dask_client.submit(
                         _migrate_component_parallel,
-                        query,
+                        {**query, "gridid": gridid_list[i_q]},
                         db.name,
                         f_parent,
                         f_TPfield,
@@ -1571,10 +1584,9 @@ def migrate_event(
         else:
             futures_list = []
             for gridid in gridid_list:
-                query["gridid"] = gridid
                 f = dask_client.submit(
                     _migrate_component_parallel,
-                    query,
+                    {**query, "gridid": gridid},
                     db.name,
                     f_parent,
                     f_TPfield,
@@ -1583,48 +1595,14 @@ def migrate_event(
                     f_Vp1d,
                     f_Vs1d,
                     f_control,
-                    file_rootpath=root_scratch_filename,
+                    monitor_memory=monitor_memory,
                 )
                 futures_list.append(f)
 
-            # Binary tree reduction for parallel accumulation with timely garbage collection
-            def add_images(a, b):
-                # Function to add two migrated image components.
-                # not certain this name test is necessary but results will
-                # be corupted it it is not satisfied
-                if a.name == output_image_name:
-                    a += b
-                    return a
-                elif b.name == output_image_name:
-                    b += a
-                    return b
-                else:
-                    message = "add_images function received invalid input\n"
-                    message += "grid a name attribute={} and grid b name attribute={}\n".format(
-                        a.name, b.name
-                    )
-                    message += "Neither match required name={}".format(
-                        output_image_name
-                    )
-                    raise RuntimeError(message)
-
-            while len(futures_list) > 1:
-                new_futures = []
-                for i in range(0, len(futures_list), 2):
-                    if i + 1 < len(futures_list):
-                        # Submit a task to add two futures concurrently.
-                        sum_future = dask_client.submit(
-                            add_images, futures_list[i], futures_list[i + 1]
-                        )
-                        new_futures.append(sum_future)
-                    else:
-                        # Carry forward the odd future.
-                        new_futures.append(futures_list[i])
-                futures_list = new_futures
-
-            migrated_image = futures_list[0].result()
+            migrated_image = _sum_completed_components(
+                dask_client, migrated_image, futures_list
+            )
     else:
-        i = 0
         for gridid in gridid_list:
             print("Working on gridid=", gridid)
             t0 = time.time()
@@ -1637,14 +1615,11 @@ def migrate_event(
                 pwensemble, parent, TPfield, svm0, Us3d, Vp1d, Vs1d, control
             )
             t2 = time.time()
-            if i == 0:
-                migrated_image = pwdgrid
-            else:
-                migrated_image += pwdgrid
+            migrated_image += pwdgrid
             t3 = time.time()
-            print("Time to read data=", t1=t0)
-            print("Time to run migrate_component=", t2 - t1)
-            print("Time to sum grids=", t3 - t2)
-            i += 1
+            if verbose:
+                print("Time to read data=", t1 - t0)
+                print("Time to run migrate_component=", t2 - t1)
+                print("Time to sum grids=", t3 - t2)
     # this return needs to move after assimilating parallel summer
     return migrated_image

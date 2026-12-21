@@ -1,0 +1,215 @@
+"""Database-free regression for remapping worker and serial ray fields."""
+
+import pickle
+
+import numpy as np
+import pytest
+from distributed import Client, LocalCluster
+
+from pwmigpy.ccore.gclgrid import DoubleVector, GCLvectorfield3d
+from pwmigpy.ccore.pwmigcore import Build_GCLraygrid
+from pwmigpy.pwmig import pwmig
+from test_incident_slowness import geometry_for_ray, slowness_matrix
+
+
+def test_completed_and_saved_components_use_common_grid(tmp_path):
+    parent, _, output, _, vs, _ = geometry_for_ray(0.052, -0.012)
+    folded = []
+    for slow in ((0.052, -0.012), (-0.012, -0.052)):
+        ray = Build_GCLraygrid(
+            parent,
+            slowness_matrix(np.broadcast_to(slow, (5, 5, 2))),
+            vs,
+            760.0,
+            260.0,
+            0.45,
+        )
+        field = GCLvectorfield3d(ray, 1)
+        for i, j, k in np.ndindex(ray.n1, ray.n2, ray.n3):
+            gp = ray.geo_coordinates(i, j, k)
+            c = parent.gtoc(gp)
+            field.set_value(DoubleVector([c.x1 + 2 * c.x2]), i, j, k)
+        folded.append(field)
+    out = GCLvectorfield3d(output, 1)
+    out.zero()
+    serial = GCLvectorfield3d(out)
+    for field in folded:
+        serial += field
+
+    # Real Dask futures, one worker with a shared in-memory prototype.
+    # Two scratch files ensure worker accumulation cannot reuse mutable state.
+    paths = []
+    for i, field in enumerate(folded):
+        path = tmp_path / f"ray{i}.pkl"
+        with path.open("wb") as out_file:
+            pickle.dump(field, out_file)
+        paths.append(path)
+    with LocalCluster(
+        protocol="inproc",
+        processes=False,
+        n_workers=1,
+        threads_per_worker=2,
+        dashboard_address=None,
+    ) as cluster, Client(cluster) as client:
+        tasks = client.scatter(folded, hash=False)
+        memory = pwmig._sum_completed_components(client, GCLvectorfield3d(out), tasks)
+
+        prototype = client.scatter(out, hash=False)
+        saved = [
+            client.submit(pwmig.sum_scratch_file_content, path, 1, prototype)
+            for path in paths
+        ]
+        files = pwmig._sum_completed_components(client, GCLvectorfield3d(out), saved)
+        assert client.gather(prototype).get_value(2, 2, out.n3 // 2)[0] == 0
+    k = out.n3 // 2
+    center = out.geo_coordinates(2, 2, k)
+    position = parent.gtoc(center)
+    expected = 2 * (position.x1 + 2 * position.x2)
+    assert np.isclose(serial.get_value(2, 2, k)[0], expected, atol=0.002)
+    assert list(memory.get_value(2, 2, k)) == list(serial.get_value(2, 2, k))
+    assert list(files.get_value(2, 2, k)) == list(serial.get_value(2, 2, k))
+    assert out.get_value(2, 2, k)[0] == 0
+
+
+@pytest.mark.parametrize("submit_window", [1, 2])
+def test_migrate_event_routes_memory_and_disk_components(
+    monkeypatch, tmp_path, submit_window
+):
+    from types import SimpleNamespace
+
+    from mspasspy.ccore.seismic import SeismogramEnsemble
+    from pwmigpy.ccore.gclgrid import GCLscalarfield3d
+    from pwmigpy.ccore.pwmigcore import ReceiverTimedPGrid, migrate_component
+    from test_incident_slowness import seismogram
+
+    incident_u = [0.052, -0.012]
+    parent, p, out_nodes, vp, vs, cfg = geometry_for_ray(*incident_u)
+    incident = slowness_matrix(np.broadcast_to(incident_u, (5, 5, 2)))
+    x, y = np.indices((p.n1, p.n2)) - p.n1 // 2
+    boundary = ReceiverTimedPGrid(p, 85 * (incident_u[0] * x + incident_u[1] * y))
+    cfg["stack_only"] = True
+    cfg["maximum_depth"] = 760.0
+    cfg["maximum_time_lag"] = 130.0
+    cfg["data_sample_interval"] = 0.225
+    cfg["Incident_TTgrid_zdecfac"] = 1
+    cfg["source_collection"] = "source"
+    cfg["accumulate"] = True
+    cfg["stack_grid_name"] = "output"
+    cfg["Parent_GCLgrid_Name"] = "parent"
+    cfg["clear_scratch_data"] = True
+    cfg["save_component_directory"] = str(tmp_path)
+    cfg["sliding_window_size"] = submit_window
+
+    beams = {}
+    for i, du in enumerate(([-0.014, 0.014], [0.014, -0.014])):
+        ens = SeismogramEnsemble()
+        t = -2.0 + 0.05 * np.arange(2501)
+        beam = seismogram(*incident_u, np.exp(-0.5 * ((t - 45) / 1.0) ** 2))
+        beam["dux"], beam["duy"] = du
+        ens.member.append(beam)
+        ens.set_live()
+        beams[i] = ens
+
+    class Database:
+        name = "fixture"
+
+        def __init__(self):
+            self.wf_Seismogram = SimpleNamespace(
+                count_documents=lambda query: len(beams),
+                find=lambda query: SimpleNamespace(
+                    gridid=query.get("gridid"),
+                    distinct=lambda _: list(beams),
+                    close=lambda: None,
+                ),
+            )
+
+        def __getitem__(self, collection):
+            assert collection == "source"
+            return SimpleNamespace(
+                find_one=lambda query: dict(lat=3.0, lon=5.0, depth=100.0)
+            )
+
+        def read_data(self, cursor, collection):
+            assert collection == "wf_Seismogram"
+            return beams[cursor.gridid]
+
+    class MsPASS:
+        def __init__(self, scheduler):
+            self.scheduler = scheduler
+
+        def get_database(self, name):
+            assert name == "fixture"
+            return Database()
+
+        def get_scheduler(self):
+            return self.scheduler
+
+    def set_dbclient(dask_worker):
+        dask_worker.data["dbclient"] = MsPASS(None)
+
+    def get_grid(_, name, object_type):
+        return {"parent": parent, "output": out_nodes}[name]
+
+    monkeypatch.setattr(pwmig, "GCLdbread_by_name", get_grid)
+    monkeypatch.setattr(
+        pwmig,
+        "load_velocity_models",
+        lambda *_: (vp, vs, GCLscalarfield3d(), GCLscalarfield3d()),
+    )
+    monkeypatch.setattr(pwmig, "BuildSlownessGrid", lambda *args, **kwargs: incident)
+    monkeypatch.setattr(pwmig, "ComputeIncidentWaveRaygrid", lambda *_: p)
+    monkeypatch.setattr(pwmig, "receiver_timed_p_grid", lambda *_: boundary)
+
+    def run(client, parallel, save):
+        cfg["parallel"] = parallel
+        cfg["save_components"] = save
+        return pwmig.migrate_event(
+            MsPASS(client),
+            "fixture",
+            "event",
+            cfg,
+            "regular-image",
+            minimum_data=0,
+            verbose=True,
+            receiver_timing=True,
+        )
+
+    ref = GCLvectorfield3d(out_nodes, 5)
+    ref.zero()
+    for ensemble in beams.values():
+        ref += migrate_component(
+            ensemble, parent, boundary, incident, GCLscalarfield3d(), vp, vs, cfg
+        )
+
+    def center_column(image):
+        return np.array([list(image.get_value(2, 2, k)) for k in range(image.n3)])
+
+    assert np.max(np.abs(center_column(ref)[:, 1])) > 0.5
+    serial = run(None, False, False)
+    with LocalCluster(
+        protocol="inproc",
+        processes=False,
+        n_workers=1,
+        threads_per_worker=2,
+        dashboard_address=None,
+    ) as cluster, Client(cluster) as client:
+        client.run(set_dbclient)
+        memory = run(client, True, False)
+        disk_queries = []
+        submit = client.submit
+
+        def recording_submit(function, *args, **kwargs):
+            if function is pwmig._migrate_component_parallel:
+                disk_queries.append(args[0])
+            return submit(function, *args, **kwargs)
+
+        with monkeypatch.context() as changes:
+            changes.setattr(client, "submit", recording_submit)
+            disk = run(client, True, True)
+    # Inspect the original objects after submission to detect mutable query
+    # reuse even if Dask serialized each argument before the next mutation.
+    assert [query["gridid"] for query in disk_queries] == [0, 1]
+    for image in (serial, memory, disk):
+        assert image.name == "regular-image"
+        np.testing.assert_allclose(center_column(image), center_column(ref), atol=1e-11)
+    assert not list(tmp_path.iterdir())
