@@ -474,3 +474,43 @@ def test_vector_field_sum_remaps_different_rays_with_same_dimensions():
         point.x1 + 2 * point.x2,
         abs=0.002,
     )
+
+
+def test_solid_angle_migration_with_grt_weights_disabled():
+    ux, uy = 0.052, -0.012
+    parent, p, s, vp, vs, cfg = geometry_for_ray(ux, uy)
+    cfg["use_grt_weights"] = False
+    data = seismogram(ux, uy, np.ones(2501))
+    result = migrate_one_seismogram(
+        data, parent, s, p, GCLscalarfield3d(), vp, vs, cfg
+    )
+    assert result.live
+    assert np.any(np.asarray(result.domega) > 0.0)
+    np.testing.assert_array_equal(result.dweight, np.ones(s.n3))
+
+
+def test_solid_angle_is_stable_at_datum_to_roundoff():
+    from pwmigpy.ccore.gclgrid import r0_ellipse
+    from pwmigpy.ccore.pwmigcore import ReceiverTimedPGrid
+
+    ux, uy = 0.052, -0.012
+    _, _, _, vp, vs, cfg = geometry_for_ray(ux, uy)
+    parent = GCLgrid(5, 5, "datum", 0.0, 0.0, -1.0, 0.0, 85.0, 85.0, 2, 2)
+    vectors = np.broadcast_to([ux, uy], (5, 5, 2)).copy()
+    p = incident_grid(parent, 4, vp, vectors)
+    s = Build_GCLraygrid(parent, slowness_matrix(vectors), vs, 760.0, 260.0, 0.45)
+    receiver = ReceiverTimedPGrid(p, np.zeros((13, 13)))
+    datum = r0_ellipse(0.0)
+    last = s.n3 - 1
+    data = seismogram(ux, uy, np.ones(2501))
+    weights = []
+    for offset in (0.0, -1.0e-12, 1.0e-12):
+        s.set_coordinates(s.gtoc(0.0, 0.0, datum - offset), 2, 2, last)
+        assert np.sign(s.depth(2, 2, last)) == np.sign(offset)
+        result = receiver.migrate(data, parent, s, GCLscalarfield3d(), vp, vs, cfg)
+        assert result.live
+        # The top node also exercises the incident grid interpolation boundary.
+        weights.append(np.asarray(result.domega)[1:])
+    assert np.any(weights[0] > 0.0)
+    np.testing.assert_allclose(weights[1], weights[0], atol=1e-12, rtol=1e-9)
+    np.testing.assert_allclose(weights[2], weights[0], atol=1e-12, rtol=1e-9)

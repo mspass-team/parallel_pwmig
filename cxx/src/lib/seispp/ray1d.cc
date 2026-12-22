@@ -198,6 +198,7 @@ dmatrix *GCLgrid_Ray_project_down(GCLgrid3d& grid, RayPathSphere& path,
 	double r0,delta0;
 	int i,ii;
 	double depth = grid.depth(ix1,ix2,ix3);
+	const bool at_datum = fabs(depth) < FLT_EPSILON;
 	r0=grid.r(ix1,ix2,ix3);
 	if((path.r[0]-path.r[path.npts-1])<depth)
 	{
@@ -208,15 +209,15 @@ dmatrix *GCLgrid_Ray_project_down(GCLgrid3d& grid, RayPathSphere& path,
 		throw MsPASSError(ss.str(),ErrorSeverity::Invalid);
 	}
 	//Search for point just below depth of ix3 point
-	if(depth<0.0)
-	{
-		i0=1;
-		iextra=1;
-	}
-	else if(fabs(depth)<FLT_EPSILON) // A conservative test for zero since depth is double
+	if(at_datum)
 	{
 		i0=0;
 		iextra=0;
+	}
+	else if(depth<0.0)
+	{
+		i0=1;
+		iextra=1;
 	}
 	else
 	{
@@ -234,7 +235,7 @@ dmatrix *GCLgrid_Ray_project_down(GCLgrid3d& grid, RayPathSphere& path,
 	lat0=grid.lat(ix1,ix2,ix3);
 	lon0=grid.lon(ix1,ix2,ix3);
 	// Get the distance correction to subtract for this point
-	if(depth<0.0)
+	if(depth<0.0 && !at_datum)
 	{
 		//
 		// Land here if first point in path is above datum.

@@ -306,7 +306,7 @@ std::cout << "Debug migrate_one_seismogram:  "
     }
     else
     {
-      for(k=0;k<n3;++k)result.dweight[k]=1.0;
+      result.dweight.assign(n3,1.0);
     }
     if(smooth_wt)
     {
