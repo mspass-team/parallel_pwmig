@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from mspasspy.ccore.seismic import Seismogram, SeismogramEnsemble
+from mspasspy.ccore.utility import ErrorSeverity, MsPASSError
 from pwmigpy.ccore.gclgrid import GCLscalarfield3d, GCLvectorfield3d, extract_data_array
 from pwmigpy.ccore.pwmigcore import ReceiverTimedPGrid, migrate_component
 from pwmigpy.pwmig.frequency import (
@@ -118,6 +119,15 @@ def test_frequency_native_radial_parity_and_clock_guard():
     np.testing.assert_array_equal(covered.weight[0], weight)
     np.testing.assert_array_equal(covered.numerator[0], signed)
     assert not covered.weight[1].any() and np.isnan(covered.images().signed[1]).all()
+    # Identical failures would pass the shared-coverage check, so reject
+    # native diagnostics even when the failed bands have equal coverage.
+    padding = cfg["border_padding"]
+    cfg["border_padding"] = padding - 1
+    with pytest.raises(MsPASSError, match="signed band 'positive', beam 0") as failure:
+        migrate_bands(components, *geometry, event_id="invalid", grid_id="fixture")
+    assert failure.value.severity == ErrorSeverity.Invalid
+    assert "border padding" in str(failure.value)
+    cfg["border_padding"] = padding
     components["negative"][0].member[0].t0 += 0.025
     with pytest.raises(ValueError, match="clocks"):
         migrate_bands(components, *geometry, event_id="bad", grid_id="fixture")

@@ -5,6 +5,7 @@ import pickle
 import numpy as np
 import pytest
 from distributed import Client, Future, LocalCluster
+from mspasspy.ccore.utility import ErrorSeverity, MsPASSError
 
 from pwmigpy.ccore.gclgrid import DoubleVector, GCLvectorfield3d
 from pwmigpy.ccore.pwmigcore import Build_GCLraygrid
@@ -199,6 +200,14 @@ def test_migrate_event_routes_memory_and_disk_components(
 
     assert np.max(np.abs(center_column(ref)[:, 1])) > 0.5
     serial = run(None, False, False)
+    padding = cfg["border_padding"]
+    cfg["border_padding"] = padding - 1
+    with pytest.raises(MsPASSError, match="border padding") as failure:
+        run(None, False, False)
+    assert failure.value.severity == ErrorSeverity.Invalid
+    cfg["border_padding"] = padding
+    old_index = tmp_path / "event.index"
+    old_index.write_bytes(pickle.dumps([({}, "old-component.migdata", 0)]))
     with LocalCluster(
         protocol="inproc",
         processes=False,
@@ -231,13 +240,39 @@ def test_migrate_event_routes_memory_and_disk_components(
             assert not unreleased
             disk = run(client, True, True)
             assert not unreleased
+        # A bad native result must surface in both Dask paths before it is
+        # accumulated or written as a complete component.
+        cfg["border_padding"] = padding - 1
+        for save in (False, True):
+            with pytest.raises(MsPASSError, match="border padding") as failure:
+                run(client, True, save)
+            assert failure.value.severity == ErrorSeverity.Invalid
     # Inspect the original objects to detect mutable query reuse, even if
     # Dask serialized each argument before the next mutation.
     assert [query["gridid"] for query in submitted_queries] == [0, 1, 0, 1]
     for image in (serial, memory, disk):
         assert image.name == "regular-image"
         np.testing.assert_allclose(center_column(image), center_column(ref), atol=1e-11)
+    assert not old_index.exists()
     assert not list(tmp_path.iterdir())
+
+
+def test_saved_invalid_component_rejects_partial_image(tmp_path):
+    from pwmigpy.ccore.gclgrid import PWMIGfielddata
+
+    _, _, grid, _, _, _ = geometry_for_ray(0.052, -0.012)
+    component = PWMIGfielddata(grid)
+    component.elog.log_error("native", "Path missing", ErrorSeverity.Invalid)
+    filename = tmp_path / "historical.pkl"
+    offset = pwmig.safe_append(filename, component)
+
+    with pytest.raises(
+        MsPASSError, match="historical.pkl, record 0.*invalid ray"
+    ) as failure:
+        pwmig.sum_scratch_file_content(
+            filename, 1, GCLvectorfield3d(grid, 5), offsets=[offset]
+        )
+    assert "Path missing" in str(failure.value)
 
 
 def test_accumulator_handles_empty_and_rejects_mismatched_components():

@@ -27,6 +27,7 @@ from pwmigpy.ccore.pwmigcore import (
     migrate_component,
 )
 from pwmigpy.db.database import vmod1d_dbread_by_name, GCLdbread_by_name
+from pwmigpy.pwmig._diagnostics import _validate_migration_component
 from pwmigpy.utility.earthmodels import Velocity3DToSlowness
 
 
@@ -610,6 +611,7 @@ def _migrate_component_parallel(
         pwensemble, parent, TPfield, VPsvm, Us3d, Vp1d, Vs1d, control
     )
     del pwensemble
+    _validate_migration_component(pwdgrid, f"migrate_component {query!r}")
     if verbose:
         t2 = time.time()
         ddist.print(
@@ -941,6 +943,7 @@ def sum_scratch_file_content(
             if offsets is not None:
                 fh.seek(offsets[i])
             raygrid = pickle.load(fh)
+            _validate_migration_component(raygrid, f"{filename}, record {i}")
             migimage += raygrid
             del raygrid
     if verbose:
@@ -1040,8 +1043,7 @@ def delete_scratch_files(index) -> int:
     """
     Deletes the set of scratch files defined in index - the return of
     migrate_components_parallel.  Note that excludes the index file
-    but the logic of migrate_event prevents it from being written if
-    this function is to be called.
+    and migrate_event removes an older index when clearing its scratch files.
     """
     # first collect the unique file name using a set container
     fileset = set()
@@ -1204,6 +1206,8 @@ def migrate_event(
       as it is a normal, possible way of running this algorithm.  Callers
       must handle this condition as normal usage is to save valid results
       after devoting the substantial effort to compute it.
+    :raises MsPASSError: if a component has invalid native migration diagnostics.
+      Geometrically unilluminated cells are still returned with zero coverage.
 
     Warnings:
     1.  The source data extracted from the database is used to
@@ -1543,15 +1547,6 @@ def migrate_event(
                 future.release()
 
         if save_components:
-            if not clear_scratch_data:
-                index_path = Path(make_index_filename(savedir, sid))
-                temporary_index = Path(f"{root_scratch_filename}.index.tmp")
-                try:
-                    with temporary_index.open("wb") as fh:
-                        pickle.dump(pickle_file_offset_list, fh)
-                    temporary_index.replace(index_path)
-                finally:
-                    temporary_index.unlink(missing_ok=True)
             if accumulate:
                 migrated_image = sum_components_by_file(
                     dask_client,
@@ -1559,10 +1554,20 @@ def migrate_event(
                     pickle_file_offset_list,
                     verbose=verbose,
                 )
+            index_path = Path(make_index_filename(savedir, sid))
             if clear_scratch_data:
+                index_path.unlink(missing_ok=True)
                 count = delete_scratch_files(pickle_file_offset_list)
                 if verbose:
                     print("Deleted", count, "scratch files for event", sid)
+            else:
+                temporary_index = Path(f"{root_scratch_filename}.index.tmp")
+                try:
+                    with temporary_index.open("wb") as fh:
+                        pickle.dump(pickle_file_offset_list, fh)
+                    temporary_index.replace(index_path)
+                finally:
+                    temporary_index.unlink(missing_ok=True)
             if not accumulate:
                 return None
         if verbose:
@@ -1583,6 +1588,7 @@ def migrate_event(
                 pwensemble, parent, TPfield, svm0, Us3d, Vp1d, Vs1d, control
             )
             t2 = time.time()
+            _validate_migration_component(pwdgrid, f"event {sid!r}, gridid {gridid!r}")
             migrated_image += pwdgrid
             t3 = time.time()
             if verbose:

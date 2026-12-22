@@ -5,6 +5,8 @@ from numbers import Integral
 
 import numpy as np
 
+from ._diagnostics import _validate_migration_component
+
 
 @dataclass(frozen=True)
 class FrequencyImages:
@@ -313,7 +315,8 @@ def migrate_bands(
     in clock at each pseudostation and residual slowness. Quadrature uses the
     same beams and migrated coverage as the signed component within its band.
     Each band is normalized by its own solid angle above `solid_angle_cutoff`.
-    Returns one :class:`FrequencyStack` for the complete event.
+    Returns one :class:`FrequencyStack` for the complete event. A component
+    with invalid native ray diagnostics raises `MsPASSError`.
     """
     from pwmigpy.ccore.gclgrid import GCLvectorfield3d, extract_data_array
     from pwmigpy.ccore.pwmigcore import migrate_component
@@ -360,8 +363,10 @@ def migrate_bands(
     for index, sequence in enumerate(bands_to_run):
         output = GCLvectorfield3d(output_grid, 5)
         output.zero()
-        for beam in sequence:
-            output += migrate_component(
+        band = bands[index % len(bands)]
+        arm = "signed" if index < len(bands) else "quadrature"
+        for beam_index, beam in enumerate(sequence):
+            component_image = migrate_component(
                 beam,
                 parent,
                 incident,
@@ -371,6 +376,11 @@ def migrate_bands(
                 vs,
                 control,
             )
+            _validate_migration_component(
+                component_image,
+                f"event {event_id!r}, {arm} band {band!r}, beam {beam_index}",
+            )
+            output += component_image
         image = extract_data_array(output)
         angle = _real(image[..., 3], "native solid angle")
         reference = index - len(bands) if per_band else 0
