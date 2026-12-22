@@ -246,9 +246,7 @@ Ray_Transformation_Operator::Ray_Transformation_Operator(GCLgrid& g,
   dmatrix& path,double azimuth, dmatrix& gamma_P)
 {
   int np=path.columns();
-  Geographic_point x0_geo;
-  Cartesian_point x0_c;
-  const double PARALLEL_TEST=FLT_EPSILON;         // a conservative test for zero length double vector
+  const double PARALLEL_TEST=FLT_EPSILON;
 
   // First we need to compute a set of ray path tangents
   dmatrix *tanptr;
@@ -266,13 +264,19 @@ Ray_Transformation_Operator::Ray_Transformation_Operator(GCLgrid& g,
   // of scope when the function exits so we don't need a delete below.
   // The receiver basis follows the outgoing S branch.  The incident P
   // azimuth can differ for any beam with nonzero residual slowness.
-  const auto surface = g.ctog(path(0,0),path(1,0),path(2,0));
-  const auto below = g.ctog(path(0,1),path(1,1),path(2,1));
-  double angular_distance, back_azimuth;
-  dist(surface.lat,surface.lon,below.lat,below.lon,
-       &angular_distance,&back_azimuth);
-  const double surface_azimuth =
-      angular_distance > FLT_EPSILON ? back_azimuth + M_PI : azimuth;
+  double surface_transverse[3];
+  dr3cros(tangents.get_address(0,0), local_verticals.get_address(0,0),
+          surface_transverse);
+  double surface_azimuth = azimuth;
+  if(dnrm2(3,surface_transverse,1)>=PARALLEL_TEST)
+  {
+    const auto surface = g.ctog(path(0,0),path(1,0),path(2,0));
+    const auto below = g.ctog(path(0,1),path(1,1),path(2,1));
+    double angular_distance, back_azimuth;
+    dist(surface.lat,surface.lon,below.lat,below.lon,
+         &angular_distance,&back_azimuth);
+    surface_azimuth = back_azimuth + M_PI;
+  }
   Ray_Transformation_Operator Raytrans0(g,path,surface_azimuth);
 
   for(auto i=0;i<np;++i)

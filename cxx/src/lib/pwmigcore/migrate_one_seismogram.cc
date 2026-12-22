@@ -1,3 +1,4 @@
+#include "beam_geometry.h"
 #include <cmath>
 #include <memory>
 #include <stdexcept>
@@ -58,7 +59,7 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
   double ux,uy;
   ux=pwdata.get_double("ux0");
   uy=pwdata.get_double("uy0");
-  SlownessVector u0(ux,uy);
+  const SlownessVector incident(ux, uy);
   /* The contents of this function in the original pwmig C++ program were
   the innermost of 3 loops used to compute the GRT migration.   The following
   set of parameters are here extracted from the Metadata container passed
@@ -246,7 +247,7 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
     if (!receiver_timed) {
       try {
         rxTP_gp0 = get_gp_base_TPx(TPgrid, x_gp, ix1_0, ix2_0, ix3_0);
-        tdelta = compute_delta_p_term(rxTP_gp0, rTP_gp, u0);
+        tdelta = compute_delta_p_term(rxTP_gp0, rTP_gp, incident);
       } catch (const MsPASSError& serr) {
         result.elog.log_error(serr);
         return result;
@@ -274,7 +275,7 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
   /* Old version used ustack here.  This is more correct as that is an
   approximation.  that was an error in the old version that could create
   a small difference for a test data set comparison */
-  Ray_Transformation_Operator trans_operator(parent,*path,u0.azimuth(),nup);
+  Ray_Transformation_Operator trans_operator(parent,*path,incident.azimuth(),nup);
   result.migrated_data=trans_operator.apply(result.migrated_data);
   /*
   std::cout << "Debug migrate_one_seismogram:  "
@@ -291,8 +292,10 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
   }
   else
   {
-    /* This is the normal block for computing solid angles */
-    result.domega=compute_domega_for_path(u0,dux,duy,
+    // The solid-angle bundle follows the outgoing S beam.
+    const auto residual = beam_residual(pwdata);
+    SlownessVector outgoing(ux + residual.first, uy + residual.second, incident.azimuth());
+    result.domega=compute_domega_for_path(outgoing,dux,duy,
       Vs1d, zmaxray,dz,
       raygrid, i, j, gradTp,zP);
     if(use_grt_weights)

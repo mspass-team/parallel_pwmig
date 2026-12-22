@@ -1,3 +1,4 @@
+#include "beam_geometry.h"
 #include <cmath>
 #include <memory>
 #include <utility>
@@ -23,25 +24,6 @@ using namespace pwmig::seispp;
 using namespace pwmig::pwmigcore;
 using namespace mspass::seismic;
 using namespace mspass::utility;
-
-namespace {
-std::pair<double, double> beam_residual(const Metadata& beam)
-{
-  bool has_dux=beam.is_defined("dux");
-  bool has_duy=beam.is_defined("duy");
-  if(!has_dux && !has_duy)
-    return {0.,0.};
-  if(has_dux && has_duy)
-  {
-    double dux=beam.get_double("dux");
-    double duy=beam.get_double("duy");
-    if(std::isfinite(dux) && std::isfinite(duy))
-      return {dux,duy};
-  }
-  throw MsPASSError("migrate_component: beam requires a finite dux/duy pair",
-                    ErrorSeverity::Invalid);
-}
-}  // namespace
 
 template <class Incident>
 PWMIGfielddata migrate_component_impl(ThreeComponentEnsemble& d,

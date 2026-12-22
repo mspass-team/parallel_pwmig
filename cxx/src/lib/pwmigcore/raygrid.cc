@@ -1,3 +1,5 @@
+#include <cmath>
+#include <memory>
 #include "mspass/utility/dmatrix.h"
 #include "mspass/seismic/SlownessVector.h"
 #include "pwmig/seispp/ray1d.h"
@@ -201,6 +203,33 @@ Author:  Gary Pavlis
 GCLscalarfield3d *Build_GCLraygrid(GCLgrid& parent, SlownessVectorMatrix& svm,
   VelocityModel_1d& vmod,double zmax, double tmax, double dt)
 {
+  if(parent.n1 <= 0 || parent.n2 <= 0 ||
+     svm.rows() != parent.n1 || svm.columns() != parent.n2)
+    throw MsPASSError("Build_GCLraygrid: slowness matrix must match the parent grid",
+                      ErrorSeverity::Invalid);
+  if(!std::isfinite(dt) || dt <= 0.)
+    throw MsPASSError("Build_GCLraygrid: expected a positive finite ray step",
+                      ErrorSeverity::Invalid);
+  if(vmod.z.empty() || vmod.v.empty() || vmod.grad.empty() ||
+     vmod.nlayers < 1 || vmod.z.size() != static_cast<size_t>(vmod.nlayers) ||
+     vmod.v.size() != vmod.z.size() || vmod.grad.size() != vmod.z.size())
+    throw MsPASSError("Build_GCLraygrid: inconsistent velocity model layers",
+                      ErrorSeverity::Invalid);
+  const double surface_speed = vmod.getv(0.);
+  if(!std::isfinite(surface_speed) || surface_speed <= 0.)
+    throw MsPASSError("Build_GCLraygrid: expected a positive finite surface velocity",
+                      ErrorSeverity::Invalid);
+  for(int i=0; i<parent.n1; ++i)
+    for(int j=0; j<parent.n2; ++j)
+    {
+      const auto u = svm(i,j);
+      if(!std::isfinite(u.ux) || !std::isfinite(u.uy) ||
+         std::hypot(u.ux, u.uy) >= 1. / surface_speed)
+        throw MsPASSError("Build_GCLraygrid: nonfinite or nonpropagating surface slowness at (" +
+                          std::to_string(i) + ", " + std::to_string(j) + ")",
+                          ErrorSeverity::Invalid);
+    }
+
   int i,j;
   double umag,theta;                             // used many times so we make temporaries of these
   /* We need to get a "base_ray" to establish the size of the raygrid we need for depth (n3)
@@ -211,7 +240,10 @@ GCLscalarfield3d *Build_GCLraygrid(GCLgrid& parent, SlownessVectorMatrix& svm,
   RayPathSphere base_ray(vmod, u0.mag(), zmax, tmax, dt, "t");
 
   // call the simple, parameterized GCLgrid constructor that allocs space but has no content
-  GCLscalarfield3d *rgptr = new GCLscalarfield3d(parent.n1, parent.n2, base_ray.npts);
+  if(base_ray.npts < 2)
+    throw MsPASSError("Build_GCLraygrid: reference ray has fewer than two points",
+                      ErrorSeverity::Invalid);
+  auto rgptr = std::make_unique<GCLscalarfield3d>(parent.n1, parent.n2, base_ray.npts);
   GCLscalarfield3d& raygrid = *rgptr;
   // clone these parent grid variable
   raygrid.name=parent.name;
@@ -236,53 +268,25 @@ GCLscalarfield3d *Build_GCLraygrid(GCLgrid& parent, SlownessVectorMatrix& svm,
   //
   // now start filling up the field with the cartesian points and travel times
   //
-  dmatrix *path;
   int trimlength=raygrid.n3;
   for(i=0;i<parent.n1;++i)
     for(j=0;j<parent.n2;++j)
-  {
-    int nextended;
-    int tlenthis;
-    try
     {
       SlownessVector uij=svm(i,j);
       umag=uij.mag();
       theta=uij.baz();
       RayPathSphere ray(vmod, umag, zmax, tmax, dt, "t");
-      path = GCLgrid_Ray_project(parent,ray,theta,i,j);
+      const std::unique_ptr<dmatrix> path(GCLgrid_Ray_project(parent,ray,theta,i,j));
 
-      /* A very confusing thing here is that through
-       * evolution of this program the easiest way to
-       * add the travel time to the field is in this
-       * procedure.   That is travel times from ray
-       * are copied into the raygrid val array by
-       * this procedure. */
-      nextended=copy_path(*path,ray,raygrid,i,j);
-      delete path;
+      // copy_path puts the calculated travel times into the scalar field.
+      const int nextended=copy_path(*path,ray,raygrid,i,j);
       if(nextended<0)
-      {
-        cerr << "copy_path:  length error"<<endl
-          << "Passed a path of length "
-          << path->columns()<<endl
-          << "Cannot continue"<<endl;
-        exit(-1);
-      }
-      else if(nextended>0)
-      {
-        tlenthis=raygrid.n3-nextended;
-        if(tlenthis<trimlength) trimlength=tlenthis;
-
-      }
-
+        throw MsPASSError("Build_GCLraygrid: projected ray has fewer than two points at (" +
+                          std::to_string(i) + ", " + std::to_string(j) + ")",
+                          ErrorSeverity::Invalid);
+      if(nextended>0 && raygrid.n3-nextended<trimlength)
+        trimlength=raygrid.n3-nextended;
     }
-    catch (...)
-    {
-      /* Original pwmig has a fatal error trap for this condition.
-      In the mspass framework throwing an exception at this point is
-      pretty much equivalent */
-      throw;
-    }
-  }
   if(trimlength<raygrid.n3)
   {
     /* I will leave this error message print here hoping it won't be common.
@@ -292,17 +296,13 @@ GCLscalarfield3d *Build_GCLraygrid(GCLgrid& parent, SlownessVectorMatrix& svm,
       <<raygrid.n3<<" points on ray path to "<<trimlength<<endl
       << "Created by turning rays for P.  Consider reducing tmax or zmax parameters"
       <<endl;
-    GCLscalarfield3d *trgptr;
-    /*Note raygrid and rgptr are the same object */
-    trgptr=trim_raygrid_n3(raygrid,trimlength);
-    delete rgptr;
-    rgptr=trgptr;
+    rgptr.reset(trim_raygrid_n3(raygrid,trimlength));
   }
 
   // Before we return we have to recompute the grid extents.
   rgptr->compute_extents();
 
-  return(rgptr);
+  return rgptr.release();
 
 }
 
