@@ -6,7 +6,12 @@ import pytest
 from mspasspy.ccore.seismic import Seismogram, SeismogramEnsemble
 from pwmigpy.ccore.gclgrid import GCLscalarfield3d, GCLvectorfield3d, extract_data_array
 from pwmigpy.ccore.pwmigcore import ReceiverTimedPGrid, migrate_component
-from pwmigpy.pwmig.frequency import FrequencyStack, fit_band_weights, migrate_bands
+from pwmigpy.pwmig.frequency import (
+    FrequencyStack,
+    fit_band_weights,
+    migrate_bands,
+    select_supported_band,
+)
 
 from test_incident_slowness import geometry_for_ray, seismogram, slowness_matrix
 
@@ -103,6 +108,16 @@ def test_frequency_native_radial_parity_and_clock_guard():
         trace = value[0].member[0]
         assert (trace.t0, trace.dt, trace.npts) == (old.t0, old.dt, old.npts)
         np.testing.assert_array_equal(trace.data, old.data)
+    covered = migrate_bands(
+        {"positive": components["positive"], "unavailable": []},
+        *geometry,
+        event_id="covered",
+        grid_id="fixture",
+        coverage_mode="per_band",
+    )
+    np.testing.assert_array_equal(covered.weight[0], weight)
+    np.testing.assert_array_equal(covered.numerator[0], signed)
+    assert not covered.weight[1].any() and np.isnan(covered.images().signed[1]).all()
     components["negative"][0].member[0].t0 += 0.025
     with pytest.raises(ValueError, match="clocks"):
         migrate_bands(components, *geometry, event_id="bad", grid_id="fixture")
@@ -154,3 +169,48 @@ def test_band_fit_pairs_masks_and_profiles_scalar_gain():
     assert fit["training_loss_ratio"] == pytest.approx(0.9)
     assert fit["baseline_only_loss_ratio"] == pytest.approx(0.9)
     assert fit["baseline_weight"] + fit["weights"]["band"] == pytest.approx(1)
+
+
+def test_source_band_selects_before_stacking_and_preserves_native_rf():
+    time = -2.0 + 0.05 * np.arange(2501)
+    mixed = np.sin(2 * np.pi * 0.08 * time) + np.sin(2 * np.pi * 0.8 * time)
+    gather = SeismogramEnsemble()
+    gather["gridname"] = "pseudostations"
+    for low, high in ((0.02, 0.2), (0.08, 0.2), (0.02, 0.1)):
+        trace = seismogram(0.052, -0.012, mixed)
+        trace["RF_effective_band"] = dict(
+            status="ok", mode="measured", low_hz=low, high_hz=high
+        )
+        gather.member.append(trace)
+    gather.member.append(seismogram(0.052, -0.012, mixed))
+    fixed = seismogram(0.052, -0.012, mixed)
+    fixed["RF_effective_band"] = dict(
+        status="ok", mode="fixed", low_hz=0.02, high_hz=0.2
+    )
+    gather.member.append(fixed)
+    gather.set_live()
+    untouched = np.asarray(gather.member[0].data).copy()
+    chosen = select_supported_band(gather, (0.04, 0.12))
+    assert not chosen.dead() and len(chosen.member) == 1
+    assert chosen["gridname"] == gather["gridname"]
+    assert chosen.member[0].t0 == gather.member[0].t0
+    out = np.asarray(chosen.member[0].data)
+    filtered = out[np.argmax(np.linalg.norm(out, axis=1)), 500:-500]
+    assert abs(filtered @ np.sin(2 * np.pi * 0.08 * time[500:-500])) > 100
+    assert abs(filtered @ np.sin(2 * np.pi * 0.8 * time[500:-500])) < 5
+    np.testing.assert_array_equal(gather.member[0].data, untouched)
+    assert select_supported_band(gather, (0.4, 0.9)).dead()
+
+
+def test_per_band_normalizes_by_supported_illumination():
+    a = event([[2, 4], [3, 0]], [[1, 2], [3, 0]], "a")
+    b = event([[0, 6], [8, 4]], [[0, 3], [2, 4]], "b")
+    im = a.merge(b).images()
+    np.testing.assert_allclose(im.signed, [[2, 2], [2.2, 1]])
+    np.testing.assert_array_equal(im.coverage, [[1, 5], [5, 4]])
+    np.testing.assert_array_equal(im.event_count, [[1, 2], [2, 1]])
+    assert np.isnan(a.images().signed[1, 1])
+    with pytest.raises(ValueError, match="unsupported"):
+        event([[2, 4], [3, 1]], [[1, 2], [3, 0]], "invalid")
+    with pytest.raises(ValueError, match="no paired support"):
+        fit_band_weights((a, b), "lo", ("hi",))

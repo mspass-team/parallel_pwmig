@@ -78,3 +78,74 @@ nonnegative fit returns a global `gain` multiplying the normalized mixture.
 Results also include the best baseline-only gain and its corresponding training
 loss ratio. For validation, exclude the entire evaluation sectors from the
 function call and apply the returned mixture to predictions in those sectors.
+
+## Migrate only stations with measured band support
+
+When MsPASS RF preprocessing provides `RF_effective_band` from the direct P
+and pre-P noise spectra, apply `select_supported_band` to each native
+pseudostation gather **before** plane-wave stacking. Requiring the entire
+requested band to fit within the record's measured interval prevents an
+unsupported station from contributing a zero RF with positive fold. Fixed
+processing limits alone do not establish measured support. The
+selector copies eligible records and applies a zero-phase Butterworth
+bandpass by default. Set `bandpass=False` for copies already shaped in that
+band. Use common shaping, clock and stack parameters when comparing methods.
+
+```python
+from collections import defaultdict
+from mspasspy.ccore.seismic import SeismogramEnsemble
+from pwmigpy.pwmig.frequency import FrequencyStack, migrate_bands, select_supported_band
+from pwmigpy.pwmig.pwstack import pwstack_ensemble_python
+
+def stack_band(gathers, edges, stack_args):
+    branches = defaultdict(SeismogramEnsemble)
+    for gather in gathers:
+        selected = select_supported_band(gather, edges)
+        if selected.dead():
+            continue
+        stacked = pwstack_ensemble_python(selected, *stack_args)
+        if stacked.dead():
+            continue
+        for beam in stacked.member:
+            if not beam.dead():
+                branch = branches[(beam["dux"], beam["duy"])]
+                branch.member.append(beam)
+                branch.set_live()
+    return [branches[key] for key in sorted(branches)]
+
+def migrate_supported(event):
+    bands = {"low": (0.04, 0.08), "high": (0.08, 0.14)}
+    components = {
+        name: stack_band(event.gathers, edges, event.stack_args)
+        for name, edges in bands.items()
+    }
+    return migrate_bands(
+        components,
+        event.parent_grid,
+        event.incident_p_grid,
+        event.incident_slowness,
+        event.s_perturbation,
+        event.vp,
+        event.vs,
+        event.control,
+        event.output_grid,
+        event_id=event.source_id,
+        grid_id="fixed-coordinate-and-depth-grid",
+        coverage_mode="per_band",
+    )
+
+images = event_bag.map(migrate_supported).fold(FrequencyStack.merge).compute().images()
+```
+
+Here `event.gathers` are the native pseudostation RF gathers and
+`event.stack_args` holds the arguments after `ens` in
+`pwstack_ensemble_python`. Empty band sequences yield zero solid angle
+and undefined image values for that event. With `coverage_mode="per_band"`,
+coverage and event counts have shape `(band, *grid)`; the default mode
+keeps shared coverage and counts at shape `(*grid)`. For paired method
+comparisons, keep the station eligibility and migrated aperture identical
+within each band. For comparing frequency bands, use common image coverage
+and inspect coverage and event count alongside signed amplitude and power.
+`fit_band_weights` intersects positive illumination in all selected bands,
+including the baseline, in both sides of each training fold. Reserve
+separate earthquake families and directions for evaluating that fit.

@@ -11,7 +11,8 @@ class FrequencyImages:
     """Arrays on the caller's common migration grid.
 
     Image arrays are shaped (band, *grid). Coverage and event counts use
-    *grid. Undefined image values are NaN.
+    *grid for shared coverage or (band, *grid) for per-band coverage.
+    Undefined image values are NaN.
     """
 
     signed: np.ndarray
@@ -45,7 +46,7 @@ class FrequencyStack:
     """Mergeable sufficient statistics for complete, disjoint event images.
 
     Call :meth:`from_event` with signed native migrated numerators and
-    the same solid-angle grid for every frequency band. Call :meth:`merge`
+    a common or band-resolved solid-angle grid. Call :meth:`merge`
     on workers and :meth:`images` after reducing. Treat arrays as read-only.
     Event IDs prevent accidental duplication after task retries. The
     caller's grid_id names the precise common coordinate and depth grid.
@@ -68,8 +69,9 @@ class FrequencyStack:
         """Accumulate one complete event after all station/beam migration.
 
         `numerator` is the native **signed** image before solid-angle
-        normalization, shaped (band, *grid). `weight` is a single shared
-        solid-angle array with shape *grid and zero for unsupported cells.
+        normalization, shaped (band, *grid). `weight` is a solid-angle
+        array with shape *grid (shared) or (band, *grid) (per band).
+        Use zero weight and numerator for unsupported cells.
         Optional `quadrature` is the migrated Hilbert component with the
         same coverage, supplied in the same band order.
         """
@@ -89,16 +91,22 @@ class FrequencyStack:
 
         signed = _real(numerator, "signed numerator")
         w = _real(weight, "coverage")
-        if w.ndim < 1 or not w.size or signed.shape != (len(bands), *w.shape):
-            raise ValueError("image and shared coverage shapes differ")
+        if (
+            signed.ndim < 2
+            or signed.shape[0] != len(bands)
+            or not w.size
+            or w.shape not in (signed.shape, signed.shape[1:])
+        ):
+            raise ValueError("image and coverage shapes differ")
         if np.any(w < 0):
             raise ValueError("coverage must be nonnegative")
         usable = w > 0
-        if np.any(signed[:, ~usable]):
+        unsupported = np.broadcast_to(~usable, signed.shape)
+        if np.any(signed[unsupported]):
             raise ValueError("unsupported cells must have zero numerator")
         imag = None if quadrature is None else _real(quadrature, "quadrature numerator")
         if imag is not None and (
-            imag.shape != signed.shape or np.any(imag[:, ~usable])
+            imag.shape != signed.shape or np.any(imag[unsupported])
         ):
             raise ValueError("quadrature must use the signed image grid and support")
 
@@ -172,7 +180,66 @@ class FrequencyStack:
         )
 
 
-def _beam_signature(sequence):
+def select_supported_band(ensemble, band, *, bandpass=True):
+    """Copy live, supported MsPASS RFs from one native pseudostation gather.
+
+    The requested (low_hz, high_hz) interval must fit inside each record's
+    measured `RF_effective_band` from the direct-P signal/noise spectrum.
+    Missing, failed, fixed or invalid evidence excludes that record. The optional zero-phase
+    bandpass is enabled by default. Disable it for RFs already shaped to
+    the requested band. An empty selection returns a dead ensemble.
+    """
+    from mspasspy.ccore.seismic import Seismogram, SeismogramEnsemble
+    from mspasspy.ccore.utility import Metadata
+
+    if not isinstance(ensemble, SeismogramEnsemble):
+        raise TypeError("ensemble must be a MsPASS SeismogramEnsemble")
+    edges = _real(band, "requested band")
+    if edges.shape != (2,) or not 0 < edges[0] < edges[1]:
+        raise ValueError("band must contain positive ascending endpoints in Hz")
+    low, high = edges
+    result = SeismogramEnsemble(Metadata(ensemble), len(ensemble.member))
+    if ensemble.dead():
+        return result
+    if bandpass:
+        from mspasspy.algorithms.signals import filter as mspass_filter
+
+    for member in ensemble.member:
+        if member.dead() or not member.is_defined("RF_effective_band"):
+            continue
+        evidence = member["RF_effective_band"]
+        if (
+            not isinstance(evidence, dict)
+            or evidence.get("status") != "ok"
+            or evidence.get("mode") != "measured"
+        ):
+            continue
+        try:
+            support = _real(
+                (evidence.get("low_hz"), evidence.get("high_hz")), "effective band"
+            )
+        except ValueError:
+            continue
+        if not (
+            0 < support[0] <= low < high <= support[1]
+            and np.isfinite(member.dt)
+            and member.dt > 0
+            and high < 0.5 / member.dt
+        ):
+            continue
+        trace = Seismogram(member)
+        if bandpass:
+            trace = mspass_filter(
+                trace, "bandpass", freqmin=low, freqmax=high, zerophase=True
+            )
+        if not trace.dead() and np.isfinite(np.asarray(trace.data)).all():
+            result.member.append(trace)
+    if result.member:
+        result.set_live()
+    return result
+
+
+def _beam_signature(sequence, *, allow_empty=False):
     signature = []
     for ensemble in sequence:
         if ensemble.dead() or not ensemble.member:
@@ -210,7 +277,7 @@ def _beam_signature(sequence):
                 )
             )
         signature.append(tuple(rows))
-    if not signature:
+    if not signature and not allow_empty:
         raise ValueError("no residual components for this band")
     return signature
 
@@ -231,6 +298,7 @@ def migrate_bands(
     component=1,
     quadrature_components=None,
     solid_angle_cutoff=0.0,
+    coverage_mode="shared",
 ):
     """Migrate each preshaped band with the existing signed native kernel.
 
@@ -240,9 +308,12 @@ def migrate_bands(
     may differ by band. `component` selects native T/R/L (0/1/2). The output
     grid must be the common `GCLgrid3d` used for all images to be reduced.
     A quadrature mapping, if present, uses the same labels and geometry.
-    Native solid angles at or below `solid_angle_cutoff` are masked for all
-    bands, matching normalization on the positive-coverage part of the
-    grid. Returns one :class:`FrequencyStack` for the complete event.
+    Set `coverage_mode="per_band"` for independently stacked station subsets,
+    including empty band sequences. Beams present in multiple bands must agree
+    in clock at each pseudostation and residual slowness. Quadrature uses the
+    same beams and migrated coverage as the signed component within its band.
+    Each band is normalized by its own solid angle above `solid_angle_cutoff`.
+    Returns one :class:`FrequencyStack` for the complete event.
     """
     from pwmigpy.ccore.gclgrid import GCLvectorfield3d, extract_data_array
     from pwmigpy.ccore.pwmigcore import migrate_component
@@ -264,13 +335,29 @@ def migrate_bands(
         if set(quadrature_components) != set(bands):
             raise ValueError("quadrature band labels differ")
         bands_to_run.extend(tuple(quadrature_components[key]) for key in bands)
-    signature = _beam_signature(bands_to_run[0])
-    if any(_beam_signature(arm) != signature for arm in bands_to_run[1:]):
+    if coverage_mode not in ("shared", "per_band"):
+        raise ValueError("coverage_mode must be 'shared' or 'per_band'")
+    per_band = coverage_mode == "per_band"
+    signatures = [_beam_signature(arm, allow_empty=per_band) for arm in bands_to_run]
+    if per_band:
+        clocks = {}
+        for signature in signatures:
+            for group in signature:
+                for beam in group:
+                    key, clock = beam[:5], beam[5:]
+                    if clocks.setdefault(key, clock) != clock:
+                        raise ValueError("shared beam clocks differ across bands")
+        nband = len(bands)
+        if (
+            quadrature_components is not None
+            and signatures[:nband] != signatures[nband:]
+        ):
+            raise ValueError("quadrature beam clocks or geometry differ within band")
+    elif any(signature != signatures[0] for signature in signatures[1:]):
         raise ValueError("band beam clocks or geometry differ")
 
-    numerators = []
-    coverage = None
-    for sequence in bands_to_run:
+    numerators, coverages = [], []
+    for index, sequence in enumerate(bands_to_run):
         output = GCLvectorfield3d(output_grid, 5)
         output.zero()
         for beam in sequence:
@@ -285,12 +372,15 @@ def migrate_bands(
                 control,
             )
         image = extract_data_array(output)
-        if coverage is None:
-            coverage = image[..., 3].copy()
-        elif not np.array_equal(coverage, image[..., 3]):
-            raise ValueError("native migrated band coverage differs")
+        angle = _real(image[..., 3], "native solid angle")
+        reference = index - len(bands) if per_band else 0
+        if (not per_band and index > 0) or (per_band and index >= len(bands)):
+            if not np.array_equal(coverages[reference], angle):
+                raise ValueError("native migrated band coverage differs")
+        else:
+            coverages.append(angle)
         numerators.append(image[..., int(component)].copy())
-    _real(coverage, "native solid angle")
+    coverage = np.stack(coverages[: len(bands)]) if per_band else coverages[0]
     mask = coverage > cutoff
     supported = np.where(mask, coverage, 0)
     signed = np.where(mask, np.stack(numerators[: len(bands)]), 0)
@@ -323,7 +413,10 @@ def fit_band_weights(
     Each named band image is a full prediction including the baseline.
     For each training fold, predict its held sector's baseline from the
     other sectors' signed, coverage-normalized images. A common boolean
-    mask is applied for scoring. Optional centering averages over one
+    mask is applied for scoring. For per-band weights, a voxel enters
+    the regression only when every selected band and the baseline
+    have positive illumination in both sides of that fold.
+    Optional centering averages over one
     unbanded grid axis using the paired positive-coverage cells before
     applying the scoring mask. Depth-specific means therefore stay
     separate when centering a (node, depth) grid over axis zero.
@@ -344,7 +437,8 @@ def fit_band_weights(
     if len(sectors) < 2 or not all(isinstance(s, FrequencyStack) for s in sectors):
         raise ValueError("expected at least two training FrequencyStack sectors")
     names = sectors[0].bands
-    grid = sectors[0].weight.shape
+    grid = sectors[0].numerator.shape[1:]
+    per_band = sectors[0].weight.ndim == sectors[0].numerator.ndim
     bands = tuple(bands) if not isinstance(bands, str) else (bands,)
     if (
         not bands
@@ -360,7 +454,8 @@ def fit_band_weights(
         if (
             sector.bands != names
             or sector.grid_id != sectors[0].grid_id
-            or sector.weight.shape != grid
+            or sector.numerator.shape[1:] != grid
+            or sector.weight.shape != sectors[0].weight.shape
         ):
             raise ValueError("training sectors must share the same bands and grid")
         if not sector.event_ids or not seen.isdisjoint(sector.event_ids):
@@ -382,14 +477,21 @@ def fit_band_weights(
 
     def terms(held, others):
         weight = sum(s.weight for s in others)
-        paired = (weight > 0) & (held.weight > 0)
+        held_weight = held.weight
+        if per_band:
+            weight, held_weight = weight[order], held_weight[order]
+            paired = np.all((weight > 0) & (held_weight > 0), axis=0)
+            observed_weight = held_weight[0]
+        else:
+            paired = (weight > 0) & (held_weight > 0)
+            observed_weight = held_weight
         selected = paired if mask is None else paired & mask
         if not selected.any():
             raise ValueError("training fold has no paired support after masking")
         raw = sum(s.numerator[order] for s in others)
         maps = np.divide(raw, weight, out=np.zeros_like(raw), where=paired)
         observed = np.divide(
-            held.numerator[order[0]], held.weight, out=np.zeros(grid), where=paired
+            held.numerator[order[0]], observed_weight, out=np.zeros(grid), where=paired
         )
         if center_axis is not None:
             count = np.maximum(paired.sum(axis=center_axis, keepdims=True), 1)
