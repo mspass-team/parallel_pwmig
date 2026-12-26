@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <memory>
 #include <vector>
 #include <float.h>
 #include "misc/blas.h"
@@ -321,10 +322,6 @@ namespace pwmig::pwmigcore
     int i,j;
 
     nx=ray.columns();
-    dmatrix *gptr;
-    gptr = new dmatrix(3,nx);
-    dmatrix& gamma=*gptr;
-
     //  This shouldn't happen but it is a disaster if it does so we retain
     // a trap that was in the original pwmig code
     if(nx<2 || ray.rows()!=3)
@@ -337,6 +334,8 @@ namespace pwmig::pwmigcore
       throw MsPASSError(ss.str(),ErrorSeverity::Fatal);
     }
 
+    auto gptr = make_unique<dmatrix>(3,nx);
+    dmatrix& gamma=*gptr;
     for(i=0;i<nx-1;++i)
     {
       dx[0]=ray(0,i+1)-ray(0,i);
@@ -356,7 +355,7 @@ namespace pwmig::pwmigcore
     }
     // copy the last point
     for(j=0;j<3;++j) gamma(j,nx-1)=gamma(j,nx-2);
-    return(gptr);
+    return gptr.release();
   }
 
 
@@ -763,8 +762,6 @@ namespace pwmig::pwmigcore
   vector<double>& zP)
   {
     SlownessVector udx1, udx2, udy1, udy2;
-    dmatrix *pathdx1, *pathdx2, *pathdy1, *pathdy2;
-    dmatrix *gradSdx1, *gradSdx2, *gradSdy1, *gradSdy2;
     int i;
     int npath;                                      // used to define length of valid output
 
@@ -785,37 +782,18 @@ namespace pwmig::pwmigcore
     RayPathSphere raydx2(vmod,udx2.mag(),zmax,1.0e99,dz,"z");
     RayPathSphere raydy1(vmod,udy1.mag(),zmax,1.0e99,dz,"z");
     RayPathSphere raydy2(vmod,udy2.mag(),zmax,1.0e99,dz,"z");
-    //
-    // project these into the GCLgrid coordinate system
-    //
-    try
-    {
-      pathdx1 = GCLgrid_Ray_project_down(g,raydx1, udx1.azimuth(),ix1,ix2,
-        g.n3-1);
-      pathdx2 = GCLgrid_Ray_project_down(g,raydx2, udx2.azimuth(),ix1,ix2,
-        g.n3-1);
-      pathdy1 = GCLgrid_Ray_project_down(g,raydy1, udy1.azimuth(),ix1,ix2,
-        g.n3-1);
-      pathdy2 = GCLgrid_Ray_project_down(g,raydy2, udy2.azimuth(),ix1,ix2,
-        g.n3-1);
-    }  catch (MsPASSError& err)
-    {
-      /* Rethrow this error to make the job abort.  Errors from these routines
-      were originally fatal and should be for a reason */
-      throw err;
-    }
-    //
-    // get gradS values by first computing tangents as unit vector and then
-    // scaling them by slowness at that depth. Note 1d slowness is used for
-    // this calculation, not a 3d value.  This is an approximation that avoid
-    // tremendous headaches that could occur otherwise.  It should not be a
-    // significant error.
-    //
-    gradSdx1=ray_path_tangent(*pathdx1);
-    gradSdx2=ray_path_tangent(*pathdx2);
-    gradSdy1=ray_path_tangent(*pathdy1);
-    gradSdy2=ray_path_tangent(*pathdy2);
-    delete pathdx1;  delete pathdx2;  delete pathdy1;  delete pathdy2;
+    // Project each path and convert its tangent into a slowness gradient
+    // below. Scoped owners release any previous paths and gradients if a
+    // neighbouring ray turns or its geometry is invalid.
+    const auto ray_tangent = [&](RayPathSphere& ray, const SlownessVector& u) {
+      const unique_ptr<dmatrix> path(
+        GCLgrid_Ray_project_down(g,ray,u.azimuth(),ix1,ix2,g.n3-1));
+      return unique_ptr<dmatrix>(ray_path_tangent(*path));
+    };
+    const auto gradSdx1 = ray_tangent(raydx1,udx1);
+    const auto gradSdx2 = ray_tangent(raydx2,udx2);
+    const auto gradSdy1 = ray_tangent(raydy1,udy1);
+    const auto gradSdy2 = ray_tangent(raydy2,udy2);
     //
     // Check all these matrices have the same size and truncate the
     // output if necessary writing a diagnostic in that situation.
@@ -859,10 +837,6 @@ namespace pwmig::pwmigcore
     npath_P = gradP.columns();
     if(npath_P!=zP.size())
     {
-      delete gradSdx1;
-      delete gradSdx2;
-      delete gradSdy1;
-      delete gradSdy2;
       stringstream ss;
       ss << "compute_domega_for_path:  vector grid point depths and gradP matrix do not match"
          << endl
@@ -872,17 +846,13 @@ namespace pwmig::pwmigcore
     dmatrix temp(3,npath_P);                        // Holds interpolated gradS values before replacement
     INTERPOLATOR1D::linear_vector_regular_to_irregular(z0,dz,*gradSdx1,&(zP[0]),temp);
     dmatrix nudx1(gradP+temp);                      // creates vector gradP + gradS
-    delete gradSdx1;                                // Dont' need this any longer
     // Same for dx2, dy1, and dy2
     INTERPOLATOR1D::linear_vector_regular_to_irregular(z0,dz,*gradSdx2,&(zP[0]),temp);
     dmatrix nudx2(gradP+temp);
-    delete gradSdx2;
     INTERPOLATOR1D::linear_vector_regular_to_irregular(z0,dz,*gradSdy1,&(zP[0]),temp);
     dmatrix nudy1(gradP+temp);
-    delete gradSdy1;
     INTERPOLATOR1D::linear_vector_regular_to_irregular(z0,dz,*gradSdy2,&(zP[0]),temp);
     dmatrix nudy2(gradP+temp);
-    delete gradSdy2;
     // normalize using antelope function d3norm to make these unit vectors
     for(i=0;i<npath_P;++i)
     {
