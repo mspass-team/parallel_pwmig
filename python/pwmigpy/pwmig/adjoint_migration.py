@@ -187,6 +187,7 @@ def solve_adjoint_update(
     of current model minus prior mean in physical units. Inactive coordinates
     are fixed. The callback must represent a symmetric positive semidefinite
     normal operator. The function reports failure if CG does not converge.
+    An explicit maxiter also caps the number of data_normal evaluations.
     """
     hm, vm = terms.depth_mask, terms.volume_mask
     nh, nv = np.count_nonzero(hm), np.count_nonzero(vm)
@@ -228,11 +229,22 @@ def solve_adjoint_update(
     if reference_offset is not None:
         rhs -= prior_precision * pack(reference_offset, 1 / sh, 1 / sv)
 
+    evaluations = 0
+
     def matvec(vector):
+        nonlocal evaluations
+        if maxiter is not None and evaluations == maxiter:
+            raise RuntimeError(
+                f"matrix-free adjoint update did not converge (CG status {maxiter})"
+            )
+        evaluations += 1
         return pack(data_normal(physical(vector)), sh, sv) + prior_precision * vector
 
     normal = LinearOperator((len(rhs), len(rhs)), matvec=matvec, dtype=np.float64)
-    delta, info = cg(normal, rhs, rtol=rtol, atol=0.0, maxiter=maxiter)
+    # SciPy can check the residual only before an iteration. Allow the
+    # final check without granting another expensive data_normal action.
+    cg_limit = None if maxiter is None else int(maxiter) + 1
+    delta, info = cg(normal, rhs, rtol=rtol, atol=0.0, maxiter=cg_limit)
     if info or not np.isfinite(delta).all():
         raise RuntimeError(
             f"matrix-free adjoint update did not converge (CG status {info})"

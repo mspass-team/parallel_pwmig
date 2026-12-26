@@ -90,3 +90,32 @@ def test_horizontal_map_affine_field_taper_and_transpose():
     rng = np.random.default_rng(35)
     x, y = rng.normal(size=operator.shape[1]), rng.normal(size=operator.shape[0])
     np.testing.assert_allclose(np.dot(operator @ x, y), np.dot(x, operator.T @ y))
+
+
+@pytest.mark.parametrize("diagonal", [[1.0], [1.0, 2.0]])
+def test_adjoint_update_checks_residual_at_operator_budget(diagonal):
+    terms = adjoint_terms(
+        np.full(len(diagonal), -2.0),
+        np.zeros((1, 3)),
+        model_id="fixed",
+        observation_id="one",
+        volume_mask=np.zeros((1, 3), dtype=bool),
+    )
+    calls = 0
+
+    def data_normal(x):
+        nonlocal calls
+        calls += 1
+        return RFModelField(x.depth * diagonal, x.volume)
+
+    def solve():
+        return solve_adjoint_update(
+            terms, data_normal, depth_scale=1.0, volume_scale=1.0, maxiter=1
+        )
+
+    if len(diagonal) == 1:
+        np.testing.assert_array_equal(solve().depth, [1.0])
+    else:
+        with pytest.raises(RuntimeError, match="did not converge"):
+            solve()
+    assert calls == 1
