@@ -3,16 +3,17 @@
 Two independent 3-D elastic solvers generated three-component synthetic
 waveforms for the same deeper d410 and shallower d660. We estimated the
 depth changes from two directions and used the other solver to predict
-the RF at unseen azimuths. Only the receiver layouts and slownesses of the
-two western tests came from USArray events.
+the RF at unseen azimuths. The two western directional tests and a separate
+shaping study use real USArray geometries. All waveforms are synthetic.
 
 **What the comparison establishes.** With known velocities and matched
 flat controls, the three-step elastic adjoint gives 0.66–0.95 km RMS
 error across the four surface maps. The compact signed kernel recovers
-the sign of both deeper and shallower changes in independent single-layer
+the sign of both deeper and shallower changes in independent single-interface
 controls. The earlier ray and PSF methods remain competitive. The best
 result depends on the horizon and the solver that generated the data.
-These numbers describe **relative relief** in a no-added-noise experiment.
+These numbers describe **relative relief** in a synthetic experiment
+without added noise.
 
 ![True and reconstructed relief on a shared depth-change scale](relief.png)
 
@@ -31,27 +32,92 @@ and leave the single-location estimate empty. The full-field maxima lie
 
 | Readout | DGRtm d410 | DGRtm d660 | SPECFEM3D d410 | SPECFEM3D d660 |
 |---|---:|---:|---:|---:|
-| Upstream ray | 3.01 | 9.14 | 3.20 | 9.12 |
-| PR ray | 1.07 | 0.97 | 3.12 | 1.19 |
-| PR ray + PSF | 1.14 | 0.55 | 1.60 | 0.71 |
-| Signed kernel | 1.58 | 1.88 | 0.70 | 1.55 |
-| 3-D adjoint | 0.75 | 0.86 | 0.95 | 0.66 |
+| Bottom-timed rays | 3.01 | 9.14 | 3.20 | 9.12 |
+| Receiver-timed rays | 1.07 | 0.97 | 3.12 | 1.19 |
+| PSF-calibrated rays | 1.14 | 0.55 | 1.60 | 0.71 |
+| Signed FK–Fresnel | 1.58 | 1.88 | 0.70 | 1.55 |
+| 3-D elastic adjoint | 0.75 | 0.86 | 0.95 | 0.66 |
 
-The upstream d410 registration on DGRtm uses a flat peak at the edge
+For bottom-timed rays, d410 registration on DGRtm uses a flat peak at the edge
 of the ±35 km search at all 83 cells. With a wider ±55 or ±70 km search,
-all peaks are interior. Upstream d410 RMSE then becomes
+all peaks are interior. The corresponding d410 RMSE becomes
 2.68 km on DGRtm and 3.78 km on SPECFEM3D.
-The PR ray estimates at both horizons and the upstream d660 estimates
-are unchanged. Switching only the PR's reference from receiver to bottom
-changes the four PR ray RMS errors by at most 0.022 km here.
+The receiver-timed estimates and the bottom-timed d660 estimates are
+unchanged. The two builds also differ in ray geometry. Restoring only
+the bottom clock on the corrected geometry changes the four errors by
+at most 0.022 km here.
 
 The ray profiles and the depth changes answer different questions.
-With PR receiver timing, the median raw flat peaks are 6.25 and 5.75 km
+With receiver timing, the median raw flat peaks are 6.25 and 5.75 km
 shallow on DGRtm and 7.25 and 6.75 km shallow on SPECFEM3D. Registration
 uses the whole signed lobe to measure the change relative to that flat
 profile.
 
-![Sections across the two anomalies at the closest sampled northings](sections.png)
+## Signed depth sections
+
+![Depth versus distance over two interfaces, with signed amplitude profiles](amplitudes.png)
+
+The color panels show the signed image at its **native depth** before
+registration. They sum the two directional numerators and weights
+separately before division. Every column uses the same linear amplitude
+scale. There is no trace-by-trace normalization, gain adjustment or sign
+flip. Depth increases downward. The upper and lower cuts follow the
+nearest grid rows to N = +160 and −160 km, respectively. The grid is
+spaced about 80 km east–west and 5 km in depth. Solid lines mark the true
+interfaces. The profiles at the dashed lines show the main lobe and
+its neighbors at their original depths.
+
+The reference depths in the next figure have the estimated displacements
+added back. The PSF fit and both signed inversions estimate a surface.
+A line shows each of those estimates directly. No synthetic image lobe is
+assigned to a fitted surface.
+
+![Estimated depths along the same east–west sections](sections.png)
+
+## Output shaping and image focus
+
+This separate experiment fixes the native group-sparse spike train before
+changing its output wavelet. It uses three new SPECFEM3D synthetic
+acquisitions on USArray layouts, 72 stations each. All 216 RFs retained
+a positive direct L at zero lag. Of these, 208 enter the active migration
+apertures. The local L, 0.064–0.120 Hz input passband, −30 to +120 s
+data and source windows, recovered coefficients, station order, ray paths
+and weights are identical across wavelets. Direct convolution with the
+original 0.125 Hz Ricker reproduced the native RF and image.
+
+![Five shaping wavelets and their signed d410 and d660 amplitude sections](shaping.png)
+
+The full Ricker wavelets have equal zero-lag peaks. The two band-restricted
+versions retain only 0.064–0.120 Hz with raised-cosine transitions over
+0.064–0.072 and 0.112–0.120 Hz. They keep the resulting amplitude loss.
+All ten depth sections use a common signed scale independent of the
+regular-array experiment. The horizontal cuts and depth sampling are
+the same. Each panel includes all eleven east positions.
+
+The table gives the median **full width at half maximum (FWHM)** in km.
+Within ±35 km of each nominal interface, find the dominant absolute
+sample. A width requires a positive unique peak and two half-height
+crossings on its connected lobe. Interpolate the crossings linearly on
+the native grid. Use the same eligible positions across all five wavelets.
+Two d410 relief profiles have a negative dominant lobe in at least one
+case. They remain in the image and are omitted from all five width medians
+for that cut.
+
+| Ricker output | d410 flat (11) | d410 relief (9) | d660 flat (11) | d660 relief (11) |
+|---|---:|---:|---:|---:|
+| 0.090 Hz full | 30.0 | 33.2 | 30.9 | 33.7 |
+| 0.125 Hz full | 28.4 | 31.4 | 29.6 | 31.8 |
+| 0.250 Hz full | 27.3 | 30.0 | 28.5 | 30.4 |
+| 0.090 Hz in band | 34.5 | 38.1 | 33.6 | 36.4 |
+| 0.125 Hz in band | 33.6 | 38.5 | 32.9 | 36.1 |
+
+Increasing the full Ricker peak from 0.125 to 0.250 Hz narrows the
+median relief lobe by about 1.3–1.4 km and reduces its amplitude.
+That change is smaller than one native depth interval. The apparent
+sharpening alone cannot establish extra physical bandwidth or the
+thickness of an interface.
+
+[Signed sections](amplitudes.csv) · [Output wavelets](wavelets.csv) · [Lobe widths and coverage](widths.csv)
 
 ## Move just one interface
 
@@ -66,7 +132,7 @@ Each entry is the **RMSE of the moving interface / RMS of apparent relief
 on the stationary interface**, both in km on the original 83 cells. The
 last column gives the signed kernel's amplitude slope on the moving layer.
 
-| Perturbation | Upstream ray | PR ray | PR ray + PSF | Signed kernel | Slope |
+| Perturbation | Bottom-timed rays | Receiver-timed rays | PSF-calibrated rays | Signed FK–Fresnel | Slope |
 |---|---:|---:|---:|---:|---:|
 | d410 deeper | 0.63 / 0.05 | 0.93 / 0.04 | 0.46 / 0.36 | 0.71 / 0.88 | 0.922 |
 | d410 shallower | 0.42 / 0.00 | 1.04 / 0.33 | 0.54 / 0.45 | 0.74 / 0.89 | 0.949 |
@@ -78,7 +144,7 @@ Some energy leaks into the stationary interface. The PSF fit has the
 smallest leakage for the deeper d660 case, whereas the signed kernel
 has the smallest leakage for the shallower d660 case. These checks
 isolate displacement sensitivity from the sign of the velocity jump.
-The full 3-D adjoint is tested separately in the two-interface comparison.
+The full 3-D elastic adjoint is tested separately in the two-interface comparison.
 
 ## Independent predictions
 
@@ -100,7 +166,7 @@ score. The figure also shows ±10 s windows about the model-predicted Ps
 lags. Whiskers describe sensitivity to 320 km geographic blocks. They
 do not provide formal confidence intervals.
 
-| Test | Upstream ray | PR ray | PR ray + PSF | Signed kernel | 3-D adjoint |
+| Test | Bottom-timed rays | Receiver-timed rays | PSF-calibrated rays | Signed FK–Fresnel | 3-D elastic adjoint |
 |---|---:|---:|---:|---:|---:|
 | NE, tested by DGRtm | 33.7 | 94.4 | 95.6 | 96.2 | 96.3 |
 | NE, tested by SPECFEM3D | 31.7 | 96.5 | 95.3 | 94.6 | 95.7 |
@@ -125,29 +191,30 @@ Restricting the 20–90 s comparison to stations recorded through P+90 s
 changes them by at most 6.31 points. The CSV
 reports both checks on its full-window interior rows.
 
-## Which operators were exercised
+## Imaging operators
 
-* **Upstream ray** uses [master at b4f2ca3](https://github.com/mspass-team/parallel_pwmig/tree/b4f2ca3b8d4e51276f629a35a062c6642d900f37),
-  the executable base of this PR. The separate main branch at
+* **Bottom-timed rays** use [master at b4f2ca3](https://github.com/mspass-team/parallel_pwmig/tree/b4f2ca3b8d4e51276f629a35a062c6642d900f37),
+  the original executable migration. The separate main branch at
   [5d6d70d](https://github.com/mspass-team/parallel_pwmig/tree/5d6d70d29be90473e8f8ac13286381bd8af4b9e0)
   contains only a README. Build-only compatibility adjustments on the
-  upstream checkout left the migration sources unchanged.
-* **PR ray** uses [183fe4f](https://github.com/mspass-team/parallel_pwmig/tree/183fe4fd88c341e5cc2f71b1bc579448fd79d1cd)
+  original checkout left the migration sources unchanged.
+* **Receiver-timed rays** use [183fe4f](https://github.com/mspass-team/parallel_pwmig/tree/183fe4fd88c341e5cc2f71b1bc579448fd79d1cd)
   immediately before the kernel reducer. Both native builds use the same
   receiver functions, native plane-wave stacks and one-seismogram migration
-  in a common replay driver. Upstream uses its bottom clock and the PR uses
-  receiver timing. Each event has 195 apertures with a 205 km cutoff,
+  in a common replay driver. The original build references the bottom of
+  the model. The corrected build follows the incident slowness field and
+  uses the receiver arrival as its time reference. Each event has 195 apertures with a 205 km cutoff,
   a 3 × 3 residual slowness grid spaced by 0.014 s/km, 1,755 accepted paths
   and GRT amplitude weights. Sum numerators and denominators across the
   two directions before dividing. Register the signed flat profile within
   ±20 km of its largest absolute peak to the rough profile over ±30 km of
   displacement. The flat peak search is ±35 km about each reference.
-* **PR ray + PSF** uses that same native PR build and its existing
+* **PSF-calibrated rays** use the receiver-timed geometry and the
   [point-spread fit](../depth_psf.md). Re-migrate an independent layered
   FK library. Shift one horizon at a time from −30 to +30 km in 5 km
   increments, fit each profile within ±40 km and subtract fitted flat depth
   from fitted rough depth. No fit reached the edge of the template library.
-* **Signed kernel** uses the [coupled sparse solver](../kernel_migration.md).
+* **Signed FK–Fresnel** uses the [coupled sparse solver](../kernel_migration.md).
   Centered ±0.25 km perturbations of the layered SPECFEM FK model give
   signed RF derivatives. Distribute each derivative over a 40 km lattice
   about the converted S pierce point using normalized positive-part
@@ -155,7 +222,7 @@ reports both checks on its full-window interior rows.
   frequency). Fit all boundary columns jointly with damping 0.30 times the
   square root of median positive illumination. This approximation is
   separate from the full elastic adjoint.
-* **3-D adjoint** uses the [full-field reducer](../adjoint_migration.md)
+* **3-D elastic adjoint** uses the [full-field reducer](../adjoint_migration.md)
   and the exact transpose of the two-component discrete RF derivative.
   The DGRtm reverse propagates all three velocity components and returns
   signed derivatives for each interface vertex and each material cell.
@@ -167,8 +234,8 @@ reports both checks on its full-window interior rows.
   ±250 m and the RF tangent. Fit step lengths to training RF changes only.
   No Gaussian anomaly centers, widths or polarities enter this inverse.
 
-The current PR native code reproduced all 120 arrays from the earlier
-PR checkpoint byte for byte. This replay included all eight ray images
+The current compiled code reproduced all 120 arrays from the earlier
+receiver-timed calculation byte for byte. This replay included all eight ray images
 and both 26-input point-spread calculations.
 
 <details>
@@ -254,14 +321,14 @@ four restores the prescribed input units. The incident P pulse peaks at 0.09 Hz 
 Use 0–310 s velocity at 0.5 s intervals. Transform up/east/north to SV/L
 using the free-surface operator for the incident slowness. Use the same
 1,242-point FFT, denominator power plus 1% of each flat L peak power and
-a half-open 0.064–0.120 Hz band. No fitted phase or amplitude alignment.
+a half-open 0.064–0.120 Hz band. No phase or amplitude correction is fitted.
 Within each forward solver the flat and perturbed observations share the
 flat denominator stabilization. The 3-D inverse always uses the DGRtm flat
 reference and its tangent, including when fitting the SPECFEM3D difference.
 Kernels use rough-minus-flat RFs at 20–90 s. Ray methods use the corresponding
-individual RFs, with flat and rough images compared in depth. This test
-holds the RF measurement fixed throughout. It does not compare sparse
-deconvolution algorithms.
+individual RFs, with flat and rough images compared in depth. The five-method comparison
+holds the RF measurement fixed throughout. Only the separate shaping
+experiment uses the native group-sparse spike trains.
 
 Independent random perturbations of both surfaces and of log density,
 Vp and Vs on this grid gave relative objective derivative errors
@@ -269,7 +336,7 @@ Vp and Vs on this grid gave relative objective derivative errors
 directional dot-product discrepancy over the six training steps was
 2.54e-05. In a separate check, four single-interface SPECFEM FK models
 used an increase or decrease in impedance at each target depth. All 83
-cells in each PR ray image had the sign predicted by continuity of
+cells in each receiver-timed ray image had the sign predicted by continuity of
 displacement and traction at that interface. Conversion polarity and the sign of a depth
 increment measure different properties.
 

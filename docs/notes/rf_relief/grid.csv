@@ -1,4 +1,4 @@
-source,depth_km,east_km,north_km,truth_km,master_km,pr_km,psf_km,signed_km,elastic3_km
+source,depth_km,east_km,north_km,truth_km,legacy_ray_km,receiver_ray_km,receiver_psf_km,signed_fk_km,elastic_adjoint_km
 dg,410,-399.782332,-240.140627,5.02538698,6.5,4.75,4.55595586,4.27870124,5.01325559
 dg,410,-399.887496,-160.093773,6.79897876,8.25,6.25,6.14436879,5.46651509,6.64955205
 dg,410,-399.95059,-80.0468933,8.56720349,10.25,7.75,7.52321593,7.35047518,8.19483086
