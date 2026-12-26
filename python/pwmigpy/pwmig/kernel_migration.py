@@ -68,18 +68,19 @@ class KernelTerms:
         return KernelImage(gradient, illumination, step)
 
 
-def _matrix(values, size):
-    if issparse(values):
-        values = csr_matrix(values, copy=True)
-        array = values.data
-    else:
-        array = np.asarray(values)
-    if not np.isrealobj(array) or not np.isfinite(array).all():
-        raise ValueError("Jacobians must be finite and real")
-    matrix = csr_matrix(values, dtype=float)
-    if matrix.shape[0] != size:
+def _whiten_matrix(values, weights):
+    if not issparse(values):
+        values = np.asarray(values)
+    if values.dtype.kind not in "fiu" or values.ndim != 2:
+        raise ValueError("Jacobians must be real matrices")
+    matrix = csr_matrix(values, dtype=float, copy=True)
+    if matrix.shape[0] != weights.size:
         raise ValueError("each Jacobian row must match one residual measurement")
     matrix.sum_duplicates()
+    # Scale only the private CSR values. Going through COO duplicates the
+    # row and column buffers for every nonzero in a large event block.
+    if not np.all(weights == 1.0):
+        matrix.data *= np.repeat(weights, np.diff(matrix.indptr))
     return matrix
 
 
@@ -118,22 +119,23 @@ def _whiten(boundary, residual, noise_std, volume):
     if (
         residual.ndim != 1
         or noise_std.shape != residual.shape
-        or not np.isrealobj(residual)
-        or not np.isrealobj(noise_std)
+        or not residual.size
+        or residual.dtype.kind not in "fiu"
+        or noise_std.dtype.kind not in "fiu"
         or not np.isfinite(residual).all()
         or not np.isfinite(noise_std).all()
         or np.any(noise_std <= 0)
     ):
         raise ValueError("supply finite real residuals and positive noise scales")
-    whitening = 1.0 / noise_std
+    whitening = 1.0 / noise_std.astype(float, copy=False)
     observation = residual * whitening
-    h = _matrix(boundary, len(observation)).multiply(whitening[:, None]).tocsr()
+    h = _whiten_matrix(boundary, whitening)
     if not h.shape[1]:
         raise ValueError("at least one boundary parameter is required")
     v = (
         csr_matrix((len(observation), 0))
         if volume is None
-        else _matrix(volume, len(observation)).multiply(whitening[:, None]).tocsr()
+        else _whiten_matrix(volume, whitening)
     )
     if not all(np.isfinite(x).all() for x in (h.data, v.data, observation)):
         raise ValueError("nonfinite measurement values after whitening")
@@ -169,7 +171,9 @@ def solve_kernel_update(
     damping**2 times the squared boundary update norm, and the squared
     volume update norm. Supply all events in one shared model basis and
     scale volume columns to a unit Gaussian prior. Update coefficients
-    retain the coordinates implicit in the supplied Jacobians.
+    retain the coordinates implicit in the supplied Jacobians. Use derivatives
+    of the predicted RF with observed-minus-reference residuals. Each
+    boundary column represents the response to a positive model increment.
     """
     if not np.isfinite(damping) or damping <= 0:
         raise ValueError("boundary damping must be finite and positive")
@@ -241,13 +245,8 @@ def spatial_prediction_score(observed, predicted, blocks, *, noise_std=1.0):
             "observed and predicted RF arrays must have matching 2-D or 3-D shapes"
         )
     noise = np.broadcast_to(np.asarray(noise_std), observed.shape)
-    if not all(
-        values.dtype.kind in "fiu" and np.isfinite(values).all()
-        for values in (observed, predicted, noise)
-    ) or np.any(noise <= 0):
-        raise ValueError(
-            "RF values must be finite and real and noise scales must be positive"
-        )
+    if any(x.dtype.kind not in "fiu" for x in (observed, predicted, noise)):
+        raise ValueError("RF values and noise scales must be real")
     with np.errstate(over="ignore"):
         observed, predicted, noise = (
             values.astype(float, copy=False) for values in (observed, predicted, noise)
@@ -255,9 +254,7 @@ def spatial_prediction_score(observed, predicted, blocks, *, noise_std=1.0):
     if not all(np.isfinite(x).all() for x in (observed, predicted, noise)) or np.any(
         noise <= 0
     ):
-        raise ValueError(
-            "RF values and positive noise scales must be representable at float64 precision"
-        )
+        raise ValueError("expected finite RF data and finite positive noise scales")
 
     blocks = np.asarray(blocks)
     if (

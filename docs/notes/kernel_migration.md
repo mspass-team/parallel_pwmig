@@ -1,9 +1,10 @@
 # Signed finite-frequency boundary imaging
 
 The optional `pwmigpy.pwmig.kernel_migration` module accepts RF residuals
-and Jacobians from an external elastic solver. Jacobian rows correspond to
-observed-minus-reference RF measurements with a fixed preprocessing
-operator. Match each row's time or frequency sample, station, event,
+and Jacobians from an external elastic solver. Subtract the reference RF
+from the observation. Each Jacobian row is the derivative of the predicted
+RF with a fixed preprocessing operator. Match each row's time or frequency
+sample, station, event,
 component, and clock before accumulating. Columns share an ordered
 physical basis across events. Positive-downward interface displacements
 give updates with positive values for deeper interfaces.

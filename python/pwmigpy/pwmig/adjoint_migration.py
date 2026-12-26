@@ -9,9 +9,12 @@ from scipy.sparse.linalg import LinearOperator, cg
 
 def _real(values, name):
     array = np.asarray(values)
-    if array.dtype.kind not in "fiu" or not np.isfinite(array).all():
+    if array.dtype.kind not in "fiu":
         raise ValueError(f"{name} must be finite and real")
-    return np.array(array, dtype=np.float64, copy=True)
+    array = array.astype(np.float64, copy=False)
+    if not np.isfinite(array).all():
+        raise ValueError(f"{name} must be finite and real")
+    return array
 
 
 def horizontal_grid_map(east, north, event_in_geographic_en, *, taper=None):
@@ -147,7 +150,10 @@ def adjoint_terms(
     return AdjointImageTerms(
         model_id,
         frozenset((observation_id,)),
-        RFModelField(np.where(hm, -depth, 0.0), np.where(vm, -volume, 0.0)),
+        RFModelField(
+            np.negative(depth, out=np.zeros_like(depth), where=hm),
+            np.negative(volume, out=np.zeros_like(volume), where=vm),
+        ),
         hm,
         vm,
     )
@@ -196,6 +202,13 @@ def solve_adjoint_update(
     sh, sv = scales(depth_scale, hm), scales(volume_scale, vm)
     if not np.isfinite(prior_precision) or prior_precision <= 0:
         raise ValueError("prior_precision must be finite and positive")
+
+    if not np.isfinite(rtol) or rtol <= 0:
+        raise ValueError("rtol must be finite and positive")
+    if maxiter is not None and (
+        not isinstance(maxiter, (int, np.integer)) or maxiter <= 0
+    ):
+        raise ValueError("maxiter must be a positive integer")
 
     def pack(field, hs, vs):
         depth = _real(field.depth, "depth field")
