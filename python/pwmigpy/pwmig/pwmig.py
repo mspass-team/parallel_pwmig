@@ -5,6 +5,9 @@ import pickle
 import fcntl
 import os
 import copy
+from contextlib import closing
+from itertools import islice
+from uuid import uuid4
 import psutil
 
 
@@ -20,9 +23,11 @@ from pwmigpy.ccore.seispp import RayPathSphere
 from pwmigpy.ccore.pwmigcore import (
     SlownessVectorMatrix,
     ComputeIncidentWaveRaygrid,
+    ReceiverTimedPGrid,
     migrate_component,
 )
 from pwmigpy.db.database import vmod1d_dbread_by_name, GCLdbread_by_name
+from pwmigpy.pwmig._diagnostics import _validate_migration_component
 from pwmigpy.utility.earthmodels import Velocity3DToSlowness
 
 
@@ -431,7 +436,7 @@ def BuildSlownessGrid(
                 distance_in_degree=dist,
                 phase_list=phase,
             )
-            if arrivals[0] == 0:
+            if not arrivals or arrivals[0] == 0:
                 message = "BuildSlownessGrid (Fatal):   travel time calculator failed to return a valid model arrival object\n"
                 message += "Grid position {},{} is at epicentral distance={} from source at {},{}\n".format(
                     i, j, dist, source_lat, source_lon
@@ -460,6 +465,37 @@ def BuildSlownessGrid(
             u = SlownessVector(ux, uy, 0.0)
             svm.set_slowness(u, i, j)
     return svm
+
+
+def receiver_timed_p_grid(incident, source_lat, source_lon, source_depth, model="iasp91"):
+    """Anchor every padded P ray to its direct P or Pdiff arrival in seconds.
+
+    Source coordinates are degrees and depth is in km. Use the same TauP
+    model and phase list to build the incident slowness grid. No PP or PKP
+    fallback is permissible for a continuous direct-P boundary.
+    """
+    taup = TauPyModel(model=model)
+    top = incident.n3 - 1
+    times = []
+    for i in range(incident.n1):
+        row = []
+        for j in range(incident.n2):
+            distance_m = gps2dist_azimuth(
+                source_lat,
+                source_lon,
+                math.degrees(incident.lat(i, j, top)),
+                math.degrees(incident.lon(i, j, top)),
+            )[0]
+            arrivals = taup.get_travel_times(
+                source_depth_in_km=source_depth,
+                distance_in_degree=kilometers2degrees(distance_m / 1000.0),
+                phase_list=["P", "Pdiff"],
+            )
+            if not arrivals or not math.isfinite(arrivals[0].time):
+                raise ValueError(f"No direct P or Pdiff arrival at padded node ({i}, {j})")
+            row.append(arrivals[0].time)
+        times.append(row)
+    return ReceiverTimedPGrid(incident, times)
 
 
 def query_by_id(gridid, db, source_id, collection="wf_Seismogram"):
@@ -575,6 +611,7 @@ def _migrate_component_parallel(
         pwensemble, parent, TPfield, VPsvm, Us3d, Vp1d, Vs1d, control
     )
     del pwensemble
+    _validate_migration_component(pwdgrid, f"migrate_component {query!r}")
     if verbose:
         t2 = time.time()
         ddist.print(
@@ -856,6 +893,7 @@ def safe_append(file_path, data) -> int:
         # This will block (wait) until the other process is done.
         fcntl.flock(f, fcntl.LOCK_EX)
         # Fetch the file offset needed in this application for the index
+        f.seek(0, os.SEEK_END)
         foff = f.tell()
         pickle.dump(data, f)
 
@@ -868,7 +906,7 @@ def safe_append(file_path, data) -> int:
 
 
 def sum_scratch_file_content(
-    filename, Ndata, migimage, verbose=False
+    filename, Ndata, migimage, verbose=False, offsets=None
 ) -> GCLvectorfield3d:
     """
     Sum contents of filename assumed to contained pickled raygrid
@@ -885,6 +923,8 @@ def sum_scratch_file_content(
       function will raise an EOFError exception if Ndata is larger than
       the actual content.  It will silently miss data if Ndata is less than
       the actual content.
+    :param offsets: Optional byte offsets selecting the specific components
+      to read. The default reads the first Ndata records sequentially.
     :param migimage:   regular GCLvectorfield3d object used to accumulate the
       component sums.
     :param verbose:  when set True (default is False) some progress messages
@@ -894,15 +934,57 @@ def sum_scratch_file_content(
         ddist.print("Working on data for file=", filename)
         ddist.print("Number of objects to accumulate=", Ndata)
         t0 = time.time()
+    # Dask can reuse the same scattered prototype for multiple file tasks.
+    # Give each file its own accumulator so partial sums do not leak.
+    migimage = GCLvectorfield3d(migimage)
+    migimage.zero()
     with open(filename, "rb") as fh:
         for i in range(Ndata):
+            if offsets is not None:
+                fh.seek(offsets[i])
             raygrid = pickle.load(fh)
+            _validate_migration_component(raygrid, f"{filename}, record {i}")
             migimage += raygrid
             del raygrid
     if verbose:
         ddist.print(
             "Finished processing file=", filename, " Elapsed time=", time.time() - t0
         )
+    return migimage
+
+
+def _completed_components(dask_client, initial_futures, next_future=None):
+    """Yield results and release each task before submitting a replacement."""
+    completed = ddist.as_completed(loop=dask_client.loop)
+    pending = set()
+
+    def track(future):
+        pending.add(future)
+        completed.add(future)
+
+    try:
+        for future in initial_futures:
+            track(future)
+        for future in completed:
+            try:
+                yield future.result()
+            finally:
+                pending.remove(future)
+                future.release()
+            if next_future is not None:
+                replacement = next_future()
+                if replacement is not None:
+                    track(replacement)
+    finally:
+        if pending:
+            dask_client.cancel(list(pending))
+
+
+def _sum_completed_components(dask_client, migimage, futures):
+    """Accumulate completed ray grids onto the configured image nodes."""
+    with closing(_completed_components(dask_client, futures)) as results:
+        for component in results:
+            migimage += component
     return migimage
 
 
@@ -936,34 +1018,32 @@ def sum_components_by_file(
       data.
 
     """
-    filesizes = dict()
-    for tup in index:
-        dfile = tup[1]
-        if dfile in filesizes:
-            filesizes[dfile] += 1
-        else:
-            filesizes[dfile] = 1
-    f_migimage = dask_client.scatter(migimage, broadcast=True)
-    flist = list()
-    for k in filesizes.keys():
-        f = dask_client.submit(
-            sum_scratch_file_content, k, filesizes[k], f_migimage, verbose=verbose
+    file_offsets = {}
+    for _, filename, offset in index:
+        file_offsets.setdefault(filename, []).append(offset)
+    prototype = dask_client.scatter(migimage, broadcast=True, hash=False)
+    try:
+        futures = (
+            dask_client.submit(
+                sum_scratch_file_content,
+                filename,
+                len(offsets),
+                prototype,
+                offsets=sorted(offsets),
+                verbose=verbose,
+            )
+            for filename, offsets in file_offsets.items()
         )
-        flist.append(f)
-    seq = ddist.as_completed(flist)
-    for f in seq:
-        fimage = f.result()
-        migimage += fimage
-        del fimage
-    return migimage
+        return _sum_completed_components(dask_client, migimage, futures)
+    finally:
+        prototype.release()
 
 
 def delete_scratch_files(index) -> int:
     """
     Deletes the set of scratch files defined in index - the return of
     migrate_components_parallel.  Note that excludes the index file
-    but the logic of migrate_event prevents it from being written if
-    this function is to be called.
+    and migrate_event removes an older index when clearing its scratch files.
     """
     # first collect the unique file name using a set container
     fileset = set()
@@ -1054,6 +1134,7 @@ def migrate_event(
     verbose=False,
     dryrun=False,
     monitor_memory=False,
+    receiver_timing=False,
 ):
     """
     Top level map function for pwmig.   pwmig is a "prestack" method
@@ -1069,6 +1150,10 @@ def migrate_event(
     MsPASS collection for source data.   Most data will use telecluster
     unless a nonstandard method is used to assemble the data for processing.
 
+    :param receiver_timing: If True, anchor incident rays at the padded
+      receiver surface with IASP91 P/Pdiff times instead of applying the
+      bottom plane-wave shift. Requires a 1-D model consistent with IASP91
+      and direct arrivals across the entire grid. Defaults to False.
     :param mspass_client:  as he name implies the instance of
       `mspasspy.client.Client` driving this workflow.   The mspass
       client contains a hook for both the database and dask cluster clients.
@@ -1121,6 +1206,8 @@ def migrate_event(
       as it is a normal, possible way of running this algorithm.  Callers
       must handle this condition as normal usage is to save valid results
       after devoting the substantial effort to compute it.
+    :raises MsPASSError: if a component has invalid native migration diagnostics.
+      Geometrically unilluminated cells are still returned with zero coverage.
 
     Warnings:
     1.  The source data extracted from the database is used to
@@ -1168,6 +1255,8 @@ def migrate_event(
             N_submit_buffer = 2 * num_workers
         else:
             N_submit_buffer = pf.get_long("sliding_window_size")
+        if N_submit_buffer < 1:
+            raise ValueError("sliding_window_size requires at least one task")
         if verbose:
             print("Size of sliding window used for processing=", N_submit_buffer)
             print("Number of workers in this cluster=", num_workers)
@@ -1185,6 +1274,7 @@ def migrate_event(
         message = "migrate_event:  illegal kwarg combination\n"
         message += "save_components options is not supported when parallel is set False"
         raise ValueError(message)
+    root_scratch_filename = None
     if save_components:
         if save_component_directory is None:
             save_dir = "./"
@@ -1197,7 +1287,7 @@ def migrate_event(
         # cannot be used with str operators like _ .  Hence this forced
         # type conversion
         savedir = str(savepath)
-        root_scratch_filename = savedir + "/{}".format(sid)
+        root_scratch_filename = str(savepath / f"{sid}-{uuid4().hex}")
     if verbose:
         print("/////migrate_event setup//////////////////////////////////////")
         if parallel:
@@ -1374,8 +1464,11 @@ def migrate_event(
     if verbose:
         t0 = time.time()
         print("Starting to compute incident P wave raygrid volume")
+    if receiver_timing and use3d:
+        raise ValueError("Automatic receiver timing requires a 1-D incident model")
+    phase_options = {"phase": ["P", "Pdiff"]} if receiver_timing else {}
     svm0 = BuildSlownessGrid(
-        parent, source_lat, source_lon, source_depth, verbose=verbose
+        parent, source_lat, source_lon, source_depth, verbose=verbose, **phase_options
     )
     if verbose:
         print(
@@ -1394,6 +1487,8 @@ def migrate_event(
         zdecfac,
         control["use_3d_velocity_model"],
     )
+    if receiver_timing:
+        TPfield = receiver_timed_p_grid(TPfield, source_lat, source_lon, source_depth)
     # this can be deleted now
     del Up3d
     if verbose:
@@ -1412,177 +1507,75 @@ def migrate_event(
         # scatter returns after the data is at the scheduler but not
         # all the workers
         dask_client.wait_for_workers(num_workers, timeout=300)
-        f_parent = dask_client.scatter(parent, broadcast=True)
-        f_TPfield = dask_client.scatter(TPfield, broadcast=True)
-        f_svm0 = dask_client.scatter(svm0, broadcast=True)
-        f_Us3d = dask_client.scatter(Us3d, broadcast=True)
-        f_Vp1d = dask_client.scatter(Vp1d, broadcast=True)
-        f_Vs1d = dask_client.scatter(Vs1d, broadcast=True)
-        # this one isn't that large but probably better pushed this way
-        f_control = dask_client.scatter(control, broadcast=True)
+        # Use invocation-local scheduler keys and keep read-only inputs on workers.
+        common = dask_client.scatter(
+            [parent, TPfield, svm0, Us3d, Vp1d, Vs1d, control],
+            broadcast=True,
+            hash=False,
+        )
         if verbose:
             print("Time to send common data to all workers=", time.time() - t0_scatter)
         t0_process = time.time()
-        if save_components:
+        submissions = (
+            dask_client.submit(
+                _migrate_component_parallel,
+                {**query, "gridid": gridid},
+                db.name,
+                *common,
+                verbose=verbose,
+                file_rootpath=root_scratch_filename,
+                monitor_memory=monitor_memory,
+                pure=False,
+            )
+            for gridid in gridid_list
+        )
+        try:
+            initial = islice(submissions, N_submit_buffer)
 
-            futures_list = []
-            N_q = len(gridid_list)
-            i_q = 0
-            for gridid in gridid_list:
-                query["gridid"] = gridid
-                if verbose:
-                    print("Submitting data for gridid=", gridid, " for processing")
-                f = dask_client.submit(
-                    _migrate_component_parallel,
-                    query,
-                    db.name,
-                    f_parent,
-                    f_TPfield,
-                    f_svm0,
-                    f_Us3d,
-                    f_Vp1d,
-                    f_Vs1d,
-                    f_control,
-                    file_rootpath=root_scratch_filename,
-                    monitor_memory=monitor_memory,
-                )
-                futures_list.append(f)
-                i_q += 1
-                if i_q >= N_submit_buffer:
-                    break
-            seq = ddist.as_completed(futures_list)
-            for f in seq:
-                t0sum = time.time()
-                # this s a large grid object when accumulate is true but
-                # only a tuple otherwise
-                f_result = f.result()
-                if save_components:
-                    pickle_file_offset_list.append(f_result)
-                elif accumulate:
-                    migrated_image += f_result
-                    del pwdgrid
+            def submit_next():
+                return next(submissions, None)
 
-                # this seems necessary to force dask to release worker memory
-                # used by f
-                dask_client.cancel(f)
-                del f
-                if verbose:
+            completed = _completed_components(dask_client, initial, submit_next)
+            with closing(completed) as results:
+                for component in results:
                     if save_components:
-                        print(
-                            "Time to write data to scratch file=", time.time() - t0sum
-                        )
-                    elif accumulate:
-                        print(
-                            "Time to accumulate these data in master=",
-                            time.time() - t0sum,
-                        )
-                if i_q < N_q:
-                    if verbose:
-                        print(
-                            "Submitting data for gridid=",
-                            gridid_list[i_q],
-                            " for processing",
-                        )
-                    query["gridid"] = gridid_list[i_q]
-                    new_f = dask_client.submit(
-                        _migrate_component_parallel,
-                        query,
-                        db.name,
-                        f_parent,
-                        f_TPfield,
-                        f_svm0,
-                        f_Us3d,
-                        f_Vp1d,
-                        f_Vs1d,
-                        f_control,
-                        file_rootpath=root_scratch_filename,
-                    )
-                    seq.add(new_f)
-                    i_q += 1
+                        pickle_file_offset_list.append(component)
+                    else:
+                        migrated_image += component
+        finally:
+            for future in common:
+                future.release()
 
-            if save_components and not clear_scratch_data:
-                dirfile = make_index_filename(savedir, sid)
-                with open(dirfile, "wb") as fh:
-                    pickle.dump(pickle_file_offset_list, fh)
-            if accumulate and save_components:
+        if save_components:
+            if accumulate:
                 migrated_image = sum_components_by_file(
                     dask_client,
                     migrated_image,
                     pickle_file_offset_list,
                     verbose=verbose,
                 )
+            index_path = Path(make_index_filename(savedir, sid))
             if clear_scratch_data:
-                Ndeleted = delete_scratch_files(pickle_file_offset_list)
+                index_path.unlink(missing_ok=True)
+                count = delete_scratch_files(pickle_file_offset_list)
                 if verbose:
-                    print("Finished processing event ", sid)
-                    print("Deleted ", Ndeleted, " scratch files before returning")
-
-            if verbose:
-                print(
-                    "Time to run parallel section for this event=",
-                    time.time() - t0_process,
-                )
+                    print("Deleted", count, "scratch files for event", sid)
+            else:
+                temporary_index = Path(f"{root_scratch_filename}.index.tmp")
+                try:
+                    with temporary_index.open("wb") as fh:
+                        pickle.dump(pickle_file_offset_list, fh)
+                    temporary_index.replace(index_path)
+                finally:
+                    temporary_index.unlink(missing_ok=True)
             if not accumulate:
-                # nothing to return in this case as nothing was summed into
-                # migrated_image, which is the normal return
                 return None
-        else:
-            futures_list = []
-            for gridid in gridid_list:
-                query["gridid"] = gridid
-                f = dask_client.submit(
-                    _migrate_component_parallel,
-                    query,
-                    db.name,
-                    f_parent,
-                    f_TPfield,
-                    f_svm0,
-                    f_Us3d,
-                    f_Vp1d,
-                    f_Vs1d,
-                    f_control,
-                    file_rootpath=root_scratch_filename,
-                )
-                futures_list.append(f)
-
-            # Binary tree reduction for parallel accumulation with timely garbage collection
-            def add_images(a, b):
-                # Function to add two migrated image components.
-                # not certain this name test is necessary but results will
-                # be corupted it it is not satisfied
-                if a.name == output_image_name:
-                    a += b
-                    return a
-                elif b.name == output_image_name:
-                    b += a
-                    return b
-                else:
-                    message = "add_images function received invalid input\n"
-                    message += "grid a name attribute={} and grid b name attribute={}\n".format(
-                        a.name, b.name
-                    )
-                    message += "Neither match required name={}".format(
-                        output_image_name
-                    )
-                    raise RuntimeError(message)
-
-            while len(futures_list) > 1:
-                new_futures = []
-                for i in range(0, len(futures_list), 2):
-                    if i + 1 < len(futures_list):
-                        # Submit a task to add two futures concurrently.
-                        sum_future = dask_client.submit(
-                            add_images, futures_list[i], futures_list[i + 1]
-                        )
-                        new_futures.append(sum_future)
-                    else:
-                        # Carry forward the odd future.
-                        new_futures.append(futures_list[i])
-                futures_list = new_futures
-
-            migrated_image = futures_list[0].result()
+        if verbose:
+            print(
+                "Time to run parallel section for this event=",
+                time.time() - t0_process,
+            )
     else:
-        i = 0
         for gridid in gridid_list:
             print("Working on gridid=", gridid)
             t0 = time.time()
@@ -1595,14 +1588,12 @@ def migrate_event(
                 pwensemble, parent, TPfield, svm0, Us3d, Vp1d, Vs1d, control
             )
             t2 = time.time()
-            if i == 0:
-                migrated_image = pwdgrid
-            else:
-                migrated_image += pwdgrid
+            _validate_migration_component(pwdgrid, f"event {sid!r}, gridid {gridid!r}")
+            migrated_image += pwdgrid
             t3 = time.time()
-            print("Time to read data=", t1=t0)
-            print("Time to run migrate_component=", t2 - t1)
-            print("Time to sum grids=", t3 - t2)
-            i += 1
+            if verbose:
+                print("Time to read data=", t1 - t0)
+                print("Time to run migrate_component=", t2 - t1)
+                print("Time to sum grids=", t3 - t2)
     # this return needs to move after assimilating parallel summer
     return migrated_image

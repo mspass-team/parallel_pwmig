@@ -36,7 +36,7 @@ dmatrix *compute_local_verticals(GCLgrid& g, dmatrix& path)
   dmatrix& verticals=*vptr;
   for(auto i=0;i<nx;++i)
   {
-    x0_geo = g.ctog(path(0,0),path(1,0),path(2,0));
+    x0_geo = g.ctog(path(0,i),path(1,i),path(2,i));
     x0_geo.r -= DR;
     x0_c = g.gtoc(x0_geo);
     verticals(0,i) = (path(0,i) - x0_c.x1)/DR;
@@ -232,9 +232,8 @@ g-parent GCLgrid that defines coordinate system (only used for coordinate
 transformations here)
 path - 3xnp matrix of points defining the path.  It is assumed path starts at
 the surface and is oriented downward.
-azimuth - angle (radians) of the ray propagation direction
-at the surface.  Note this is geographical azimuth NOT the
-phi angle in spherical coordinates.
+azimuth - incident propagation azimuth in radians, used to choose the
+surface transverse direction when the scattered ray is vertical.
 gamma_P - 3xnp matrix of tangent (unit) vectors for incident wave ray path
 at each point in path.  It is assumed gamma_P vectors point along
 the direction of propagation of the incident wavefield (nominally upward)
@@ -247,9 +246,7 @@ Ray_Transformation_Operator::Ray_Transformation_Operator(GCLgrid& g,
   dmatrix& path,double azimuth, dmatrix& gamma_P)
 {
   int np=path.columns();
-  Geographic_point x0_geo;
-  Cartesian_point x0_c;
-  const double PARALLEL_TEST=FLT_EPSILON;         // a conservative test for zero length double vector
+  const double PARALLEL_TEST=FLT_EPSILON;
 
   // First we need to compute a set of ray path tangents
   dmatrix *tanptr;
@@ -265,7 +262,22 @@ Ray_Transformation_Operator::Ray_Transformation_Operator(GCLgrid& g,
   // transformation matrices to ray coordinates -- the starting point here
   // For old C programmers like me:  This will be deleted when it goes out
   // of scope when the function exits so we don't need a delete below.
-  Ray_Transformation_Operator Raytrans0(g,path,azimuth);
+  // The receiver basis follows the outgoing S branch.  The incident P
+  // azimuth can differ for any beam with nonzero residual slowness.
+  double surface_transverse[3];
+  dr3cros(tangents.get_address(0,0), local_verticals.get_address(0,0),
+          surface_transverse);
+  double surface_azimuth = azimuth;
+  if(dnrm2(3,surface_transverse,1)>=PARALLEL_TEST)
+  {
+    const auto surface = g.ctog(path(0,0),path(1,0),path(2,0));
+    const auto below = g.ctog(path(0,1),path(1,1),path(2,1));
+    double angular_distance, back_azimuth;
+    dist(surface.lat,surface.lon,below.lat,below.lon,
+         &angular_distance,&back_azimuth);
+    surface_azimuth = back_azimuth + M_PI;
+  }
+  Ray_Transformation_Operator Raytrans0(g,path,surface_azimuth);
 
   for(auto i=0;i<np;++i)
   {
@@ -280,9 +292,11 @@ Ray_Transformation_Operator::Ray_Transformation_Operator(GCLgrid& g,
        some earlier mixups and I don't want to botch the changes.*/
     double Zp[3],Rp[3],Tp[3];                     // radial and tangential for S ray path
     dmatrix work(3,3);
-    // copy the tangent vector Lscatter from the tangent vectors
-    // matrix for convenience and clarity.  Assume Lscatter is unit vector
-    dcopy(3,tangents.get_address(0,i),1,Lscatter,1);
+    // Ray paths are stored receiver-to-image (down).  The data arrive on
+    // the opposite, upward ray.  Use the same L direction for the
+    // transported receiver basis and the scattering basis.
+    for(int component=0; component<3; ++component)
+      Lscatter[component]=-tangents(component,i);
     // do the same for the incident ray direction but here we want to
     // normalize to a unit vector
     dcopy(3,gamma_P.get_address(0,i),1,nu0,1);
@@ -293,24 +307,20 @@ Ray_Transformation_Operator::Ray_Transformation_Operator(GCLgrid& g,
     // Now get radial from Lscatter = S ray path tangent.  Have to
     // handle case with Lscatter vertical carefully.  In that case,
     // derive radial from nu0.
-    dr3cros(Zp,Lscatter,Tp);
+    dr3cros(Lscatter,Zp,Tp);
     if(dnrm2(3,Tp,1)<PARALLEL_TEST)
     {
-      dr3cros(Zp,nu0,Tp);
+      dr3cros(nu0,Zp,Tp);
       // excessively paranoid, but could happen
       if(dnrm2(3,Tp,1)<PARALLEL_TEST)
       {
-        /* This is bad for when using this in a parallel environment but
-        any messages like this should be rare so we will retain this rather
-        than silence it. */
-        cerr << "Warning:  cannot handle singular geometry"
-          << endl
-          << "Antipodal event scattered to vertical incidence"
-          << endl
-          << "Using T=x1 and R=x2 of GCL coordinate system"
-          << endl
-          << "Probable discontinuity at normal incidence"<<endl;
-        Tp[0]=1.0;  Tp[1]=0.0;  Tp[2]=0.0;
+        // Both rays are vertical and define no scattering plane.  Any
+        // direction perpendicular to L is valid for the identity fallback.
+        double seed[3] = {fabs(Lscatter[0]) < .9 ? 1. : 0.,
+                                fabs(Lscatter[0]) < .9 ? 0. : 1., 0.};
+        double projection=ddot(3,seed,1,Lscatter,1);
+        for(int component=0; component<3; ++component)
+          Tp[component]=seed[component]-projection*Lscatter[component];
       }
     }
     dr3norm(Tp);

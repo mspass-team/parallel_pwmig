@@ -94,19 +94,55 @@ pwmig::pwmigcore::PWMIGmigrated_seismogram migrate_one_seismogram(mspass::seismi
              pwmig::seispp::VelocityModel_1d& Vp1d,
                pwmig::seispp::VelocityModel_1d& Vs1d,
                  mspass::utility::Metadata& control);
+
+/*! Incident P field with direct-arrival times on the padded surface.
+ *
+ * The input grid is copied.  Each ray retains its traced propagation
+ * time, with a new origin set by arrival_seconds[i][j].  Use a single
+ * continuous P branch and the same horizontal slowness model as the grid.
+ * The private field cannot be passed as a bottom-referenced P grid.
+ */
+class ReceiverTimedPGrid {
+ public:
+  ReceiverTimedPGrid(const pwmig::gclgrid::GCLscalarfield3d& incident,
+                     const std::vector<std::vector<double>>& arrival_seconds);
+  PWMIGmigrated_seismogram migrate(
+      mspass::seismic::Seismogram& pwdata, pwmig::gclgrid::GCLgrid& parent,
+      pwmig::gclgrid::GCLscalarfield3d& raygrid,
+      pwmig::gclgrid::GCLscalarfield3d& Us3d,
+      pwmig::seispp::VelocityModel_1d& Vp1d,
+      pwmig::seispp::VelocityModel_1d& Vs1d, mspass::utility::Metadata& control);
+
+  // Serialize a copy, never the mutable field used for migration.
+  pwmig::gclgrid::GCLscalarfield3d snapshot() const { return field; }
+
+ private:
+  pwmig::gclgrid::GCLscalarfield3d field;
+};
+
 /*! Multithreaded function to migrate one plane wave component.
 
 This function takes input assumed to be contained in the input ThreeComponentEnsemble
-defining data for one plane wave as output by pwstack.  I uses a ray-based
-algorithm to backproject each datum onto a ray path computed from the slowness
-vector and the input S wave velocity model.  The output of each such operation
-is a Seismogram like object that is then copied into the PWMIGfielddata grid
-at the correct index grid position.
+defining data for one plane wave as output by pwstack.  VPsvm is the incident P
+slowness grid.  Live traces must share the same finite residual slowness
+metadata pair (dux, duy), with both keys absent for a zero-residual beam.
+The function backprojects each trace on an S ray with slowness equal to the
+local incident slowness plus this residual and returns the native ray-grid
+image and its per-sample weights.
 */
 pwmig::gclgrid::PWMIGfielddata migrate_component(
   mspass::seismic::ThreeComponentEnsemble& d,
     pwmig::gclgrid::GCLgrid& parent,
       pwmig::gclgrid::GCLscalarfield3d& TPgrid,
+        pwmig::pwmigcore::SlownessVectorMatrix& VPsvm,
+          pwmig::gclgrid::GCLscalarfield3d& Us3d,
+            pwmig::seispp::VelocityModel_1d& Vp1d,
+              pwmig::seispp::VelocityModel_1d& Vs1d,
+                mspass::utility::Metadata& control);
+pwmig::gclgrid::PWMIGfielddata migrate_component(
+  mspass::seismic::ThreeComponentEnsemble& d,
+    pwmig::gclgrid::GCLgrid& parent,
+      ReceiverTimedPGrid& TPgrid,
         pwmig::pwmigcore::SlownessVectorMatrix& VPsvm,
           pwmig::gclgrid::GCLscalarfield3d& Us3d,
             pwmig::seispp::VelocityModel_1d& Vp1d,
