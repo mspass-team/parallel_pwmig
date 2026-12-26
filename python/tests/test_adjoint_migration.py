@@ -5,6 +5,7 @@ from dask import compute, delayed
 from pwmigpy.pwmig.adjoint_migration import (
     RFModelField,
     adjoint_terms,
+    horizontal_grid_map,
     solve_adjoint_update,
 )
 
@@ -77,3 +78,15 @@ def test_matrix_free_joint_step_matches_explicit_common_prior():
                 observation_id="2",
             )
         )
+
+
+def test_horizontal_map_affine_field_taper_and_transpose():
+    east, north = np.array([-2, 0, 3]), np.array([-3, -1, 2, 4])
+    xy = np.array([[[1, 1], [3, 4]], [[-2, -3], [3.01, 1]]])
+    taper = np.array([[0.5, 1], [0, 1]])
+    operator = horizontal_grid_map(east, north, xy, taper=taper)
+    affine = (3 * east[None, :] - 2 * north[:, None] + 5).ravel()
+    np.testing.assert_allclose(operator @ affine, [3, 6, 0, 0])
+    rng = np.random.default_rng(35)
+    x, y = rng.normal(size=operator.shape[1]), rng.normal(size=operator.shape[0])
+    np.testing.assert_allclose(np.dot(operator @ x, y), np.dot(x, operator.T @ y))

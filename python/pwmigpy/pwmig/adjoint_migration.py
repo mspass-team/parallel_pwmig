@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.sparse import csr_matrix
 from scipy.sparse.linalg import LinearOperator, cg
 
 
@@ -11,6 +12,58 @@ def _real(values, name):
     if array.dtype.kind not in "fiu" or not np.isfinite(array).all():
         raise ValueError(f"{name} must be finite and real")
     return np.array(array, dtype=np.float64, copy=True)
+
+
+def horizontal_grid_map(east, north, event_in_geographic_en, *, taper=None):
+    """Map common grid values to event samples with sparse bilinear interpolation.
+
+    Supply increasing geographic axes and event sample locations expressed as
+    geographic (east, north) pairs in the same length units. Rows follow the
+    C-order of the sample grid, columns that of the common [north, east] grid.
+    Out-of-domain rows are zero. An optional fixed sample taper multiplies
+    rows. The transpose is the discrete adjoint, including the same taper.
+    """
+    east = _real(east, "east axis")
+    north = _real(north, "north axis")
+    for axis in (east, north):
+        if axis.ndim != 1 or axis.size < 2 or np.any(np.diff(axis) <= 0):
+            raise ValueError("horizontal axes must be strictly increasing 1-D grids")
+    samples = _real(event_in_geographic_en, "event grid")
+    if samples.ndim < 2 or samples.shape[-1] != 2:
+        raise ValueError("event grid must contain geographic (east, north) pairs")
+    sample_shape = samples.shape[:-1]
+    x, y = samples.reshape(-1, 2).T
+    if taper is None:
+        scale = np.ones(x.size)
+    else:
+        taper = _real(taper, "event taper")
+        if taper.shape != sample_shape or np.any((taper < 0) | (taper > 1)):
+            raise ValueError(
+                "event taper must match the sample shape and lie in [0, 1]"
+            )
+        scale = taper.ravel()
+
+    rows = np.flatnonzero(
+        (x >= east[0])
+        & (x <= east[-1])
+        & (y >= north[0])
+        & (y <= north[-1])
+        & (scale > 0)
+    )
+    x, y = x[rows], y[rows]
+    i = np.minimum(np.searchsorted(east, x, side="right") - 1, east.size - 2)
+    j = np.minimum(np.searchsorted(north, y, side="right") - 1, north.size - 2)
+    a = (x - east[i]) / (east[i + 1] - east[i])
+    b = (y - north[j]) / (north[j + 1] - north[j])
+    lower = j * east.size + i
+    columns = np.stack((lower, lower + 1, lower + east.size, lower + east.size + 1))
+    weights = np.stack(((1 - a) * (1 - b), a * (1 - b), (1 - a) * b, a * b))
+    interpolation = csr_matrix(
+        ((weights * scale[rows]).ravel(), (np.tile(rows, 4), columns.ravel())),
+        shape=(scale.size, east.size * north.size),
+    )
+    interpolation.eliminate_zeros()
+    return interpolation
 
 
 def _mask(value, shape):

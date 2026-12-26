@@ -69,3 +69,45 @@ alone has no illumination denominator or formal uncertainty. The joint solve
 accounts for boundary and volume tradeoffs through the supplied full
 operator, with no need to materialize a measurement Jacobian. An analysis of
 illumination or model resolution needs additional normal operator probes.
+
+## Use one geographic grid for rotated event models
+
+`horizontal_grid_map` builds a sparse bilinear map from one geographic
+`[north, east]` grid to an event's sample locations. Express the common axes
+and all sample locations in the same length units. For an event centered
+at `origin_en`, whose rotation maps geographic coordinates to local
+coordinates, use `sample_en = local_mesh_en @ rotation + origin_en`.
+Rows outside the geographic grid are zero. An optional event-grid taper
+sets a fixed collar and applies symmetrically during forward and adjoint
+operations.
+
+Use separate maps for boundary vertices and volume sample positions.
+The following example assumes identical vertical levels across events,
+and geographic and event grid arrays ordered north then east.
+
+```python
+H = horizontal_grid_map(east, north, event_vertices_en, taper=vertex_taper)
+V = horizontal_grid_map(volume_east, volume_north, event_samples_en)
+
+# Depth [interface, north, east]. Return event gradients with H.T.
+event_depth = (H @ geo_depth.reshape(n_interface, -1).T).T
+event_depth = event_depth.reshape(n_interface, *event_vertices_en.shape[:-1])
+geo_depth_grad = (H.T @ event_depth_grad.reshape(n_interface, -1).T).T
+geo_depth_grad = geo_depth_grad.reshape(geo_depth.shape)
+
+# Volume [north, east, up, property]. Return event gradients with V.T.
+event_volume = (V @ geo_volume.reshape(V.shape[1], -1)).reshape(
+    *event_samples_en.shape[:-1], n_up, 3
+)
+geo_volume_grad = (V.T @ event_volume_grad.reshape(V.shape[0], -1)).reshape(
+    geo_volume.shape
+)
+```
+
+Pass the returned geographic gradients to `adjoint_terms` before merging.
+For a shared matrix-free solve, apply each event map before that event's
+forward action, apply its transpose to the event gradient, and sum the
+contributions. For a fixed reference, each event map can be cached in a
+Dask worker and reused across iterations. The transpose sums contributions
+without normalizing by coverage. The model scale, masks, and prior still
+apply in common coordinates.
