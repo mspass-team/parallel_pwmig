@@ -1,5 +1,8 @@
 # Matrix-free three-dimensional RF imaging
 
+See [the two-solver example](rf_relief/README.md) for a fixed three-step
+depth solve, physical derivative checks and comparison with ray images.
+
 A discrete DGRtm reverse sweep computes the gradient of an RF data
 misfit with respect to each active interface vertex and each volume
 parameter. `adjoint_terms` converts the loss gradient to the signed
