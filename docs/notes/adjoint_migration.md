@@ -106,6 +106,42 @@ exactly once. Use the independent-direction [spatial prediction
 score](kernel_migration.md#check-lateral-predictions-on-held-out-directions)
 to test whether the update reproduces lateral structure.
 
+### Add relative direct-P time when it is observable
+
+A common time shift can cancel in a spectral ratio. The optional
+[MsPASS relative P-delay operator](https://github.com/mspass-team/mspass/blob/7d67fe1b2991fb248bc5de81206f07fe44702dd6/python/mspasspy/algorithms/rf_dgrtm.py)
+projects the direct L pulse onto a fixed time derivative and removes the
+event-wide mean. Positive delay means a later arrival. In the SV/L case,
+use the denominator row of the same native rotation. Supply a nonnegative
+time-by-station window around direct P.
+
+```python
+from mspasspy.algorithms.rf_dgrtm import DGRtmRelativePDelay
+
+arrival = DGRtmRelativePDelay(
+    reference, dt, window, polarization=measurement.rotation[:, 1, :]
+)
+
+def receiver_normal(delta_velocity):
+    rf = measurement.tangent(delta_velocity)
+    delay = arrival.tangent(delta_velocity)
+    return (measurement.adjoint(precision * rf)
+            + arrival.adjoint(delay_precision * delay))
+```
+
+In the event calculation above, use `source = receiver_normal(delta_velocity)`
+before calling the elastic transpose. For the data-loss gradient, replace
+the two tangents with the respective predicted-minus-observed residuals.
+Keep the original arrival template fixed across RF relinearizations. Use
+the full event for centering, or reduce the station mean across partitions
+in both forward and transpose operations.
+
+This example uses a separable quadratic objective for small shifts. The
+two measurements share a waveform. When a joint error model is available,
+apply its precision once to the stacked residual before splitting the
+receiver duals. Remove one dependent delay coordinate per event when
+counting independent time contrasts.
+
 ## Use one geographic grid for rotated event models
 
 `horizontal_grid_map` builds a sparse bilinear map from one geographic
