@@ -8,6 +8,30 @@ component, and clock before accumulating. Columns share an ordered
 physical basis across events. Positive-downward interface displacements
 give updates with positive values for deeper interfaces.
 
+## Solve correlated boundary updates
+
+`solve_kernel_update(boundary, residual, noise_std, damping=..., volume=...)`
+fits all boundary coefficients jointly using sparse LSQR. Stack measurement rows
+from independent events in the same model basis before solving. Supply a positive
+boundary damping in those basis units and scale the optional shared volume
+columns to a unit prior. For example, a column computed
+per meter returns a boundary update in meters. A volume column computed for
+a one-standard-deviation perturbation returns an update in standard deviations.
+The unit prior is applied once across all event rows.
+
+The diagonal image is useful for signed sensitivity and illumination. Overlapping
+kernel columns can make its step a poor prediction of the measured RF residual.
+Use the joint update to account for those column correlations and test its
+predictions on independent measurements. The result includes the weighted data
+residual norm, penalized normal-residual norm, solver stop code and iteration
+count. LSQR raises an error if it stops without converging.
+
+Dask can generate the compact Jacobian row blocks in parallel. The joint solve
+operates on those assembled sparse rows and avoids a dense grid normal matrix.
+Use the full-field adjoint API when the Jacobian cannot be assembled.
+
+## Map signed sensitivity and illumination
+
 ```python
 from dask import delayed
 from pwmigpy.pwmig.kernel_migration import kernel_terms
@@ -39,16 +63,7 @@ Q = I − V(I + VᵀV)⁻¹Vᵀ. The gradient preserves sign. Volume elimination
 couples events through their common basis. Eliminating separately by event
 would give different results.
 
-The step is the signed gradient divided by illumination. It is a diagonal
-approximation to the joint boundary update. A step can be large in weakly
-illuminated cells and is NaN when illumination vanishes. Inspect the
-illumination, compare independent directions and inspect sensitivity to
-the volume prior before interpreting steps as displacements. Boundary
-off-diagonal resolution and noise correlations remain outside the
-diagonal step. A full solve would need the full Hessian or its action.
-The volume normal matrix is dense and the volume basis should be compact.
-
-Kernel imaging produces values in the supplied physical basis. It does
-not produce a geometric migration volume or estimate a depth correction
-for that volume. The existing geometric `migrate_event` and
-`migrate_bands` entry points retain their behavior.
+The diagonal ratio of signed gradient to illumination is a diagnostic.
+It is NaN where illumination vanishes. Use the joint solve above to infer
+displacements while accounting for boundary column correlations. Keep the
+reducer's volume basis compact because its volume normal matrix is dense.

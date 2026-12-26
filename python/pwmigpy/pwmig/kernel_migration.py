@@ -4,12 +4,13 @@ from dataclasses import dataclass
 
 import numpy as np
 from scipy.linalg import cholesky, solve_triangular
-from scipy.sparse import csr_matrix, issparse
+from scipy.sparse import csr_matrix, diags, hstack, issparse, vstack
+from scipy.sparse.linalg import lsqr
 
 
 @dataclass(frozen=True)
 class KernelImage:
-    """Boundary update direction, its diagonal Hessian, and their ratio."""
+    """Signed boundary sensitivity, diagonal Hessian, and diagnostic ratio."""
 
     gradient: np.ndarray
     illumination: np.ndarray
@@ -67,10 +68,14 @@ class KernelTerms:
 
 
 def _matrix(values, size):
-    array = values.data if issparse(values) else np.asarray(values)
+    if issparse(values):
+        values = csr_matrix(values, copy=True)
+        array = values.data
+    else:
+        array = np.asarray(values)
     if not np.isrealobj(array) or not np.isfinite(array).all():
         raise ValueError("Jacobians must be finite and real")
-    matrix = csr_matrix(values, dtype=float, copy=True)
+    matrix = csr_matrix(values, dtype=float)
     if matrix.shape[0] != size:
         raise ValueError("each Jacobian row must match one residual measurement")
     matrix.sum_duplicates()
@@ -90,6 +95,23 @@ def kernel_terms(boundary, residual, noise_std, *, model_id, volume=None):
     """
     if not isinstance(model_id, str) or not model_id.strip():
         raise ValueError("a nonempty model_id is required")
+    h, v, observation = _whiten(boundary, residual, noise_std, volume)
+    cross = (h.T @ v).tocsr()
+    gradient = h.T @ observation
+    illumination = np.asarray(h.power(2).sum(axis=0)).ravel()
+    volume_normal = (v.T @ v).toarray()
+    volume_gradient = v.T @ observation
+    if not all(
+        np.isfinite(x).all()
+        for x in (gradient, illumination, cross.data, volume_normal, volume_gradient)
+    ):
+        raise ValueError("nonfinite normal-equation terms after whitening")
+    return KernelTerms(
+        model_id, gradient, illumination, cross, volume_normal, volume_gradient
+    )
+
+
+def _whiten(boundary, residual, noise_std, volume):
     residual = np.asarray(residual)
     noise_std = np.asarray(noise_std)
     if (
@@ -112,16 +134,80 @@ def kernel_terms(boundary, residual, noise_std, *, model_id, volume=None):
         if volume is None
         else _matrix(volume, len(observation)).multiply(whitening[:, None]).tocsr()
     )
-    cross = (h.T @ v).tocsr()
-    gradient = h.T @ observation
-    illumination = np.asarray(h.power(2).sum(axis=0)).ravel()
-    volume_normal = (v.T @ v).toarray()
-    volume_gradient = v.T @ observation
-    if not all(
-        np.isfinite(x).all()
-        for x in (gradient, illumination, cross.data, volume_normal, volume_gradient)
+    if not all(np.isfinite(x).all() for x in (h.data, v.data, observation)):
+        raise ValueError("nonfinite measurement values after whitening")
+    return h, v, observation
+
+
+@dataclass(frozen=True)
+class KernelUpdate:
+    """Joint update in the supplied model basis and weighted convergence metrics."""
+
+    boundary: np.ndarray
+    volume: np.ndarray
+    iterations: int
+    stop_code: int
+    data_residual_norm: float
+    normal_residual_norm: float
+
+
+def solve_kernel_update(
+    boundary,
+    residual,
+    noise_std,
+    *,
+    damping,
+    volume=None,
+    atol=1e-7,
+    btol=1e-7,
+    maxiter=None,
+):
+    """Fit signed RF derivatives using a sparse, damped joint LSQR solve.
+
+    Minimize the sum of the squared noise-whitened data residual,
+    damping**2 times the squared boundary update norm, and the squared
+    volume update norm. Supply all events in one shared model basis and
+    scale volume columns to a unit Gaussian prior. Update coefficients
+    retain the coordinates implicit in the supplied Jacobians.
+    """
+    if not np.isfinite(damping) or damping <= 0:
+        raise ValueError("boundary damping must be finite and positive")
+    if any(not np.isfinite(tol) or tol <= 0 for tol in (atol, btol)):
+        raise ValueError("LSQR tolerances must be finite and positive")
+    if maxiter is not None and (
+        not isinstance(maxiter, (int, np.integer)) or maxiter <= 0
     ):
-        raise ValueError("nonfinite normal-equation terms after whitening")
-    return KernelTerms(
-        model_id, gradient, illumination, cross, volume_normal, volume_gradient
+        raise ValueError("maxiter must be a positive integer")
+    h, v, observation = _whiten(boundary, residual, noise_std, volume)
+    n_boundary = h.shape[1]
+    n_volume = v.shape[1]
+    if n_volume:
+        joint = hstack((h, v), format="csr")
+        penalty = diags(
+            np.r_[np.full(n_boundary, damping), np.ones(n_volume)], format="csr"
+        )
+        operator = vstack((joint, penalty), format="csr")
+        rhs = np.r_[observation, np.zeros(joint.shape[1])]
+        damp = 0.0
+    else:
+        joint = operator = h
+        rhs = observation
+        damp = damping
+    result = lsqr(operator, rhs, damp=damp, atol=atol, btol=btol, iter_lim=maxiter)
+    update, stop, iterations = result[:3]
+    if stop not in (0, 1, 2, 4, 5) or not np.isfinite(update).all():
+        raise RuntimeError(
+            f"kernel LSQR failed after {iterations} iterations (stop {stop})"
+        )
+    data_residual = float(np.linalg.norm(joint @ update - observation))
+    normal_residual = float(result[7])
+    if not np.isfinite([data_residual, normal_residual]).all():
+        raise RuntimeError("kernel LSQR returned nonfinite residual norms")
+    return KernelUpdate(
+        update[:n_boundary],
+        update[n_boundary:],
+        iterations,
+        stop,
+        data_residual,
+        normal_residual,
     )
