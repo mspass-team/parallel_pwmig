@@ -1,6 +1,7 @@
 """Signed finite-frequency boundary imaging with shared volume uncertainty."""
 
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import numpy as np
 from scipy.linalg import cholesky, solve_triangular
@@ -211,3 +212,102 @@ def solve_kernel_update(
         data_residual,
         normal_residual,
     )
+
+
+class SpatialPredictionScore(NamedTuple):
+    """Centered RF energy gain and geographic-cluster spread, both unitless."""
+
+    gain: float
+    spread: float
+
+
+def spatial_prediction_score(observed, predicted, blocks, *, noise_std=1.0):
+    """Score lateral RF changes on an independent observation geometry.
+
+    Supply unwhitened arrays of shape (stations, samples) or (stations,
+    bands, samples), positive broadcastable noise standard deviations, and
+    one integer or nonempty string cluster ID per station. A score of one
+    means a perfect spatial prediction and negative values indicate increased
+    centered error. Zero gain and spread report no evidence if the weighted
+    observations have no resolvable spatial contrast.
+    """
+    observed, predicted = np.asarray(observed), np.asarray(predicted)
+    if (
+        observed.ndim not in (2, 3)
+        or observed.shape != predicted.shape
+        or not observed.size
+    ):
+        raise ValueError(
+            "observed and predicted RF arrays must have matching 2-D or 3-D shapes"
+        )
+    noise = np.broadcast_to(np.asarray(noise_std), observed.shape)
+    if not all(
+        values.dtype.kind in "fiu" and np.isfinite(values).all()
+        for values in (observed, predicted, noise)
+    ) or np.any(noise <= 0):
+        raise ValueError(
+            "RF values must be finite and real and noise scales must be positive"
+        )
+    with np.errstate(over="ignore"):
+        observed, predicted, noise = (
+            values.astype(float, copy=False) for values in (observed, predicted, noise)
+        )
+    if not all(np.isfinite(x).all() for x in (observed, predicted, noise)) or np.any(
+        noise <= 0
+    ):
+        raise ValueError(
+            "RF values and positive noise scales must be representable at float64 precision"
+        )
+
+    blocks = np.asarray(blocks)
+    if (
+        blocks.shape != (len(observed),)
+        or blocks.dtype.kind not in "iuUS"
+        or (
+            blocks.dtype.kind in "US"
+            and np.any(np.char.str_len(np.char.strip(blocks)) == 0)
+        )
+    ):
+        raise ValueError(
+            "supply an integer or nonempty string cluster ID for each station"
+        )
+    labels, cluster = np.unique(blocks, return_inverse=True)
+    n_blocks = len(labels)
+    if n_blocks < 2:
+        raise ValueError("at least two geographic clusters are required")
+
+    observed_scale = np.max(np.abs(observed))
+    if observed_scale == 0:
+        return SpatialPredictionScore(0.0, 0.0)
+
+    # Normalize inverse variances separately at each lag for stable means.
+    # Whiten with a single common noise factor to retain relative lag weights.
+    weights = (noise.min(axis=0) / noise) ** 2
+    whitening = noise.min() / noise
+    weight_sum = weights.sum(axis=0)
+
+    def center(values):
+        normalized = values / observed_scale
+        delta = normalized - normalized[0]
+        mean_delta = np.sum(weights * delta, axis=0) / weight_sum
+        return (delta - mean_delta) * whitening
+
+    obs = center(observed)
+    obs_norm = np.linalg.norm(obs)
+    uncentered_norm = np.linalg.norm((observed / observed_scale) * whitening)
+    if obs_norm <= 8 * np.finfo(float).eps * uncentered_norm:
+        return SpatialPredictionScore(0.0, 0.0)
+    with np.errstate(over="ignore", invalid="ignore"):
+        obs = (obs / obs_norm).reshape(len(observed), -1)
+        pred = (center(predicted) / obs_norm).reshape(len(observed), -1)
+        station_gain = np.sum((2 * obs - pred) * pred, axis=1)
+        station_norm = np.sum(obs**2, axis=1)
+        energy = station_norm.sum()
+        gain = station_gain.sum() / energy
+        cluster_gain = np.bincount(cluster, weights=station_gain - gain * station_norm)
+        spread = (
+            np.sqrt(n_blocks / (n_blocks - 1)) * np.linalg.norm(cluster_gain) / energy
+        )
+    if not np.isfinite([gain, spread]).all():
+        raise ValueError("spatial prediction score exceeds numerical range")
+    return SpatialPredictionScore(float(gain), float(spread))

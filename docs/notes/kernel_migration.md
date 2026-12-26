@@ -67,3 +67,27 @@ The diagonal ratio of signed gradient to illumination is a diagnostic.
 It is NaN where illumination vanishes. Use the joint solve above to infer
 displacements while accounting for boundary column correlations. Keep the
 reducer's volume basis compact because its volume normal matrix is dense.
+
+## Check lateral predictions on held-out directions
+
+`spatial_prediction_score(observed, predicted, blocks, noise_std=...)`
+takes unwhitened RF changes from held-out stations and their predeclared
+geographic cluster IDs. Use an independently held-out illumination direction.
+Supply matching arrays with shape `(stations, samples)` or
+`(stations, bands, samples)` and broadcastable positive standard deviations.
+For example, use `sigma[:, None]` for station-specific noise on a 2-D array.
+
+The score removes each lag and band's inverse-variance weighted station mean
+from observations and predictions separately. This tests lateral contrast after
+removing the RF change common to the direction. The returned `gain` is the
+fraction of centered, weighted observed energy explained. A perfect prediction
+gives one, a predictor with no spatial contrast gives zero, and a prediction
+that increases centered error gives a negative value. Constant or numerically
+constant observations return zero for both fields and provide no lateral
+evidence.
+
+The returned `spread` groups the gain residual by whole geographic cluster so
+adjacent time samples do not count as independent observations. The cluster
+spread is a repeatability heuristic. Interpret it alongside coverage and
+independent directions, and retain the reference model where the observations
+do not support lateral change.

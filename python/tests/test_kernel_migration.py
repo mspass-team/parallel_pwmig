@@ -3,7 +3,11 @@ import pytest
 from dask import delayed
 from scipy.sparse import csr_matrix
 
-from pwmigpy.pwmig.kernel_migration import kernel_terms, solve_kernel_update
+from pwmigpy.pwmig.kernel_migration import (
+    kernel_terms,
+    solve_kernel_update,
+    spatial_prediction_score,
+)
 
 
 def add_terms(left, right):
@@ -90,3 +94,34 @@ def test_kernel_update_matches_dense_joint_fit(with_volume):
     assert update.normal_residual_norm < 1e-10
     with pytest.raises(RuntimeError, match="LSQR failed"):
         solve_kernel_update(boundary, residual, noise, damping=damping, maxiter=1)
+
+
+def test_spatial_prediction_score_independent_clusters():
+    rng = np.random.default_rng(785)
+    observed, predicted = rng.normal(size=(2, 5, 2, 3))
+    noise = np.arange(1, 6)[:, None, None]
+    blocks = [40, 20, 40, 10, 20]
+
+    def whiten_center(values):
+        mean = np.average(values, axis=0, weights=noise[:, 0, 0] ** -2.0)
+        return (values - mean) / noise
+
+    obs, pred = map(whiten_center, (observed, predicted))
+    norm = np.sum(obs**2, axis=(1, 2))
+    improvement = norm - np.sum((obs - pred) ** 2, axis=(1, 2))
+    expected_gain = improvement.sum() / norm.sum()
+    clusters = np.stack([np.asarray(blocks) == label for label in (10, 20, 40)])
+    expected_spread = (
+        np.sqrt(1.5)
+        * np.linalg.norm(clusters @ (improvement - expected_gain * norm))
+        / norm.sum()
+    )
+    score = spatial_prediction_score(
+        observed + 100, predicted - 30, blocks, noise_std=noise
+    )
+    np.testing.assert_allclose(score, (expected_gain, expected_spread), atol=1e-13)
+    nearly_constant = np.ones((5, 3))
+    nearly_constant[0] += np.finfo(float).eps
+    assert spatial_prediction_score(nearly_constant, predicted[:, 0], blocks) == (0, 0)
+    with pytest.raises(ValueError, match="two geographic clusters"):
+        spatial_prediction_score(observed, predicted, np.zeros(5, dtype=int))
