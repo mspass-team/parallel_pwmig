@@ -9,7 +9,9 @@ grid in which you intend to solve.
 
 ```python
 from dask import delayed
-from pwmigpy.pwmig.adjoint_migration import adjoint_terms, solve_adjoint_update
+from pwmigpy.pwmig.adjoint_migration import (
+    adjoint_terms, horizontal_grid_map, solve_adjoint_update,
+)
 
 blocks = [
     delayed(adjoint_terms)(
@@ -69,6 +71,37 @@ alone has no illumination denominator or formal uncertainty. The joint solve
 accounts for boundary and volume tradeoffs through the supplied full
 operator, with no need to materialize a measurement Jacobian. An analysis of
 illumination or model resolution needs additional normal operator probes.
+
+## Connect the receiver and elastic operators
+
+The following illustrates one event's contribution to the normal operator.
+Supply the linearized elastic solve and its discrete transpose as callbacks.
+Keep the native receiver clock, station order and up/east/north axes
+identical. For a gather of calibrated velocities, MsPASS
+`DGRtmRFMeasurement` differentiates both waveforms in the ratio and
+applies the transpose of the supplied component rotation.
+
+```python
+def event_normal(delta):
+    delta_velocity = elastic_tangent(push_model(delta))
+    delta_rf = measurement.tangent(delta_velocity)
+    source = measurement.adjoint(precision * delta_rf)
+    return pull_model(elastic_transpose(source))
+```
+
+Here `push_model` maps a geographic increment to the event grid and
+`pull_model` is its transpose. `elastic_transpose` returns derivatives
+with respect to positive-down depth in meters and log material properties.
+For a nonlinear outer step, refresh the elastic linearization and call
+`measurement.relinearize(new_velocity)` to preserve the original measurement
+water level. Hold both linearizations fixed during the inner solve.
+
+The normal operator uses the positive transpose. For the right-hand side,
+the misfit convention in `measurement.objective` already includes the
+noise precision. Apply `adjoint_terms` to its back-propagated gradient
+exactly once. Use the independent-direction [spatial prediction
+score](kernel_migration.md#check-lateral-predictions-on-held-out-directions)
+to test whether the update reproduces lateral structure.
 
 ## Use one geographic grid for rotated event models
 

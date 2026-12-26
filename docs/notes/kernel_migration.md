@@ -4,8 +4,8 @@ The optional `pwmigpy.pwmig.kernel_migration` module accepts RF residuals
 and Jacobians from an external elastic solver. Subtract the reference RF
 from the observation. Each Jacobian row is the derivative of the predicted
 RF with a fixed preprocessing operator. Match each row's time or frequency
-sample, station, event,
-component, and clock before accumulating. Columns share an ordered
+sample, station, event, component and clock before accumulating.
+Columns share an ordered
 physical basis across events. Positive-downward interface displacements
 give updates with positive values for deeper interfaces.
 
@@ -29,7 +29,33 @@ count. LSQR raises an error if it stops without converging.
 
 Dask can generate the compact Jacobian row blocks in parallel. The joint solve
 operates on those assembled sparse rows and avoids a dense grid normal matrix.
-Use the full-field adjoint API when the Jacobian cannot be assembled.
+Use [full-field adjoint imaging](adjoint_migration.md) when the full
+measurement Jacobian cannot be assembled.
+
+For a fixed velocity model, set aside an entire direction before fitting.
+The following example assumes each training block has a sparse Jacobian,
+a residual array and a noise array of the same shape as that residual.
+The Jacobian row order matches the flattened RF array.
+
+```python
+import numpy as np
+from scipy.sparse import vstack
+from pwmigpy.pwmig.kernel_migration import solve_kernel_update, spatial_prediction_score
+
+fit = solve_kernel_update(
+    vstack([b.boundary for b in training], format="csr"),
+    np.concatenate([b.residual.ravel() for b in training]),
+    np.concatenate([b.noise_std.ravel() for b in training]),
+    damping=damping,
+)
+prediction = (held.boundary @ fit.boundary).reshape(held.residual.shape)
+score = spatial_prediction_score(
+    held.residual, prediction, held.cluster_ids, noise_std=held.noise_std
+)
+```
+
+Use a separate validation split to choose damping. Keep the final test
+direction out of both fitting and parameter selection.
 
 ## Map signed sensitivity and illumination
 
