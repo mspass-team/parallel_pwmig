@@ -284,3 +284,51 @@ def test_accumulator_handles_empty_and_rejects_mismatched_components():
 
     with pytest.raises(RuntimeError, match="different component counts"):
         output += GCLvectorfield3d(geometry, 1)
+
+
+def test_curved_remap_uses_convex_weights_and_real_cell_support():
+    from pwmigpy.ccore.gclgrid import Cartesian_point, GCLgrid3d
+
+    def field(n1, coordinates):
+        grid = GCLgrid3d(
+            n1, 2, 2, "curved", 0.5, -1.0, 6370.0, 0.0, 1.0, 1.0, 1.0, 0, 0
+        )
+        for index in np.ndindex(n1, 2, 2):
+            point = Cartesian_point()
+            point.x1, point.x2, point.x3 = coordinates(*index)
+            grid.set_coordinates(point, *index)
+        grid.compute_extents()
+        grid.set_lookup_origin(0, 0, 0)
+        return GCLvectorfield3d(grid, 5)
+
+    # At y=0.5 the true x sampling is [0, 1.25, 2.50]. The origin
+    # Jacobian uses spacing 1 and can report the wrong neighboring cell.
+    source = field(3, lambda i, j, k: (i * (1 + 0.5 * j), j, k))
+    original = {}
+    for i, j, k in np.ndindex(3, 2, 2):
+        value = [0.0, -float(i), 0.0, [1.01, 0.01, 2.01][i], 1.0]
+        source.set_value(DoubleVector(value), i, j, k)
+        original[i, j, k] = value
+    x = [1.10, 1.249, 1.251, 2.51]
+    stack = field(4, lambda i, j, k: (x[i], 0.5 + 0.01 * j, 0.5 + 0.01 * k))
+    stack.zero()
+    stack += source
+    # Known trilinear inverse u=x/1.25 along this slice. The signed
+    # numerator and positive illumination must use identical weights.
+    u = np.asarray(x[:-1]) / 1.25
+    expected = np.stack(
+        [
+            np.zeros(3),
+            -u,
+            np.zeros(3),
+            np.interp(u, [0, 1, 2], [1.01, 0.01, 2.01]),
+            np.ones(3),
+        ],
+        axis=1,
+    )
+    np.testing.assert_allclose(
+        [list(stack.get_value(i, 0, 0)) for i in range(3)], expected, atol=1.0e-13
+    )
+    assert list(stack.get_value(3, 0, 0)) == [0.0] * 5
+    for index, value in original.items():
+        assert list(source.get_value(*index)) == value
