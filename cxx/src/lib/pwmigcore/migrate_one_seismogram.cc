@@ -1,5 +1,7 @@
 #include "beam_geometry.h"
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include "mspass/seismic/Seismogram.h"
@@ -16,7 +18,8 @@ using namespace mspass::seismic;
 using namespace pwmig::pwmigcore;
 using namespace pwmig::gclgrid;
 using namespace pwmig::seispp;
-using INTERPOLATOR1D::linear_vector_regular_to_irregular;
+using INTERPOLATOR1D::linear_vector;
+using INTERPOLATOR1D::regular_lookup;
 
 /* The GCL interfaces include legacy non-const point queries. */
 static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
@@ -120,6 +123,17 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
   /* We create the output now so we can post error messages to the
   elog of this object that is what we return*/
   PWMIGmigrated_seismogram result(i,j,n3);
+  const int samples = pwdata.u.columns();
+  const double endtime = t0 + dt * (samples > 0 ? samples - 1 : 0);
+  if (samples < 1 || pwdata.npts() != static_cast<size_t>(samples) ||
+      pwdata.u.rows() != 3 ||
+      !std::isfinite(t0) || !std::isfinite(dt) || dt <= 0.0 ||
+      !std::isfinite(endtime) || (samples > 1 && endtime <= t0))
+  {
+    result.elog.log_error(algname, "Invalid live beam sampling or data dimensions",
+                          ErrorSeverity::Invalid);
+    return result;
+  }
   if (border_pad < 0 || raygrid.n3 < 2 ||
       TPgrid.n1 < 2 || TPgrid.n2 < 2 || TPgrid.n3 < 2 ||
       i >= TPgrid.n1 || j >= TPgrid.n2 ||
@@ -262,8 +276,35 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
   // the raygrid.  i.e. they are oriented for a ray from the surface
   // to the bottom.  Below we have to reverse this
 
-  linear_vector_regular_to_irregular(t0,dt,pwdata.u,
-    SPtime.data(),result.migrated_data);
+  // The generic interpolator clamps to an endpoint. For migration an
+  // extrapolated beam contributes neither amplitude nor illumination.
+  const double endpoint_slop = 8.0 * std::numeric_limits<double>::epsilon()
+    * std::max({std::abs(t0), std::abs(endtime), dt});
+  std::vector<bool> supported(n3, false);
+  for (k = 0; k < n3; ++k)
+  {
+    const double lag = SPtime[k];
+    supported[k] = std::isfinite(lag) &&
+      lag >= t0 - endpoint_slop && lag <= endtime + endpoint_slop;
+    auto* out = result.migrated_data.get_address(0,k);
+    if (!supported[k])
+    {
+      std::fill_n(out, 3, 0.0);
+      continue;
+    }
+    const double time = std::clamp(lag, t0, endtime);
+    const int left = regular_lookup(time, t0, dt);
+    if (left < 0)
+      std::copy_n(pwdata.u.get_address(0,0), 3, out);
+    else if (left >= samples - 1)
+      std::copy_n(pwdata.u.get_address(0,samples-1), 3, out);
+    else
+    {
+      const double lower_time = t0 + static_cast<double>(left) * dt;
+      linear_vector(time, lower_time, pwdata.u.get_address(0,left),
+                    lower_time + dt, pwdata.u.get_address(0,left+1), 3, out);
+    }
+  }
 
   //
   // Compute the transformation vector for each
@@ -319,6 +360,14 @@ std::cout << "Debug migrate_one_seismogram:  "
         result.dweight=running_average(result.dweight,nwtsmooth);
     }
   }
+  // Apply the support mask last so weight smoothing cannot restore coverage
+  // beyond the beam. Keep the existing weights inside the recorded window.
+  for (k = 0; k < n3; ++k)
+    if (!supported[k])
+    {
+      result.domega[k] = 0.0;
+      result.dweight[k] = 0.0;
+    }
   result.live=true;
 /*
 std::cout << "Debug migrate_one_seismogram:  "

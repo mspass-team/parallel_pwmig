@@ -162,3 +162,48 @@ def test_vector_interpolation_recomputes_weights_for_each_source_grid():
     assert first.get_value(target)[0] == pytest.approx(1.4, abs=1e-8)
     assert second.get_value(target)[0] == pytest.approx(0.7, abs=1e-8)
     assert first.get_value(target)[0] == pytest.approx(1.4, abs=1e-8)
+
+
+@pytest.mark.parametrize("receiver_timed", [False, True])
+@pytest.mark.parametrize("stack_only,smooth", [(True, 0), (False, 3)])
+def test_migration_masks_unrecorded_lags(receiver_timed, stack_only, smooth):
+    incident = np.array([0.048, -0.025])
+    parent, pg, s, vp, vs, cfg, timed = ray_fixture(incident, incident)
+    cfg["stack_only"] = stack_only
+    cfg["weighting_function_smoother_length"] = smooth
+    args = (GCLscalarfield3d(), vp, vs, cfg)
+
+    def migrate(data):
+        if receiver_timed:
+            return timed.migrate(data, parent, s, *args)
+        return migrate_one_seismogram(data, parent, s, pg, *args)
+
+    # A long ramp reads out native lags without relying on an analytic ray
+    # clock or on the migrated component's signed rotation.
+    times = -2.0 + 0.05 * np.arange(2501)
+    reference = migrate(seismogram(*incident, np.ones(len(times))))
+    ramp = migrate(seismogram(*incident, times))
+    assert reference.live and ramp.live
+    amplitude = np.asarray(reference.migrated_data)
+    lag = np.sum(np.asarray(ramp.migrated_data) * amplitude, axis=0)
+    lag /= np.sum(amplitude**2, axis=0)
+
+    start, end = np.sort(lag)[[len(lag) // 4, 3 * len(lag) // 4]]
+    short = seismogram(*incident, np.ones(17))
+    short.set_t0(start)
+    short.set_dt((end - start) / 16)
+    result = migrate(short)
+    assert result.live
+    support = (lag >= start - 1e-10) & (lag <= end + 1e-10)
+    assert np.any(lag < start - 1e-10) and np.any(lag > end + 1e-10)
+    endpoints = np.isclose(lag[:, None], [start, end], atol=1e-10, rtol=0)
+    assert np.count_nonzero(endpoints) == 2
+    for short_values, full_values in (
+        (np.asarray(result.migrated_data), amplitude),
+        (np.asarray(result.domega), np.asarray(reference.domega)),
+        (np.asarray(result.dweight), np.asarray(reference.dweight)),
+    ):
+        np.testing.assert_array_equal(short_values[..., ~support], 0)
+        np.testing.assert_allclose(
+            short_values[..., support], full_values[..., support], rtol=1e-12, atol=1e-13
+        )
