@@ -1,6 +1,6 @@
 # Matrix-free three-dimensional RF imaging
 
-See [the two-solver example](rf_relief/README.md) for a fixed three-step
+See [the two-solver example](rf_relief/displacement.md) for a fixed three-step
 depth solve, physical derivative checks and comparison with ray images.
 
 A discrete DGRtm reverse sweep computes the gradient of an RF data

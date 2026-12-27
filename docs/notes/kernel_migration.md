@@ -1,6 +1,6 @@
 # Signed finite-frequency boundary imaging
 
-See [the elastic benchmark](rf_relief/README.md) for signed displacement,
+See [the elastic benchmark](rf_relief/displacement.md) for signed displacement,
 inter-horizon leakage and independent-direction predictions.
 
 The optional `pwmigpy.pwmig.kernel_migration` module accepts RF residuals
