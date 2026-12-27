@@ -63,6 +63,39 @@ does not measure robustness to field noise.
 
 [Compare the operators on measured USArray data with disjoint incidence directions](kirchhoff.md#usarray-direction-check).
 
+## Measured images on the original footprint
+
+These plates compare the original master with four newer operators on
+the same 20 Hz group-sparse receiver functions. The Great Lakes region
+has 35 layouts and 2,458 receiver appearances. The Southeast has 37
+layouts and 2,299 appearances. The two beam columns replay identical
+accepted beams and use the same sector balance across events. The last
+three columns start from the contributing station RFs.
+
+![Measured amplitudes on the nominal d410 and d660 planes](comparison/measured-plan.png)
+
+![Measured east–west sections and signed profiles](comparison/measured-east-west.png)
+
+![Measured north–south sections and signed profiles](comparison/measured-north-south.png)
+
+For each event, intersect the original valid trajectory and interpolation
+support with corrected beam support and illumination in the station
+operators. Accumulate only those contributions. The station gradients
+and diagonal illumination are projected and mapped per event before this
+intersection. A displayed voxel requires three event families and two
+direction sectors. Gray cells have insufficient joint support. Complete
+columns through the two ±85 km windows overlap at 165 locations in Great
+Lakes and 105 in the Southeast. This restricted aperture differs from
+the [eight-region score](kirchhoff.md#usarray-direction-check).
+
+The cuts meet where coverage supports long profiles through both depth
+ranges. The marked depths are nominal values. The images use no vertical
+shift, gain fit or polarity correction. [Profile samples](comparison/measured-profiles.csv)
+retain the unscaled amplitudes. The two sector columns use the same
+single-shaper imaging condition and local illumination. Only the
+[3-D differential time](kirchhoff.md#first-order-3-d-differential-timing)
+changes in the last column.
+
 ## Other experiments
 
 [Model and migrate signed station RFs with paired elastic Kirchhoff operators](kirchhoff.md).
