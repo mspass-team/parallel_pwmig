@@ -2,6 +2,9 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <locale>
+#include <sstream>
+#include <utility>
 #include <memory>
 #include <stdexcept>
 #include "mspass/seismic/Seismogram.h"
@@ -133,6 +136,37 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
     result.elog.log_error(algname, "Invalid live beam sampling or data dimensions",
                           ErrorSeverity::Invalid);
     return result;
+  }
+  std::vector<std::pair<double,double>> beam_support;
+  if (pwdata.is_defined("pwstack_support"))
+  {
+    bool valid = true;
+    try
+    {
+      std::istringstream runs(pwdata.get_string("pwstack_support"));
+      runs.imbue(std::locale::classic());
+      while (!(runs >> std::ws).eof())
+      {
+        double first, last;
+        if (!(runs >> first >> last) || !std::isfinite(first) || !std::isfinite(last)
+            || first>last || (!beam_support.empty() && first<=beam_support.back().second))
+        {
+          valid = false;
+          break;
+        }
+        beam_support.emplace_back(first,last);
+      }
+    }
+    catch (const MsPASSError&)
+    {
+      valid = false;
+    }
+    if (!valid || beam_support.empty())
+    {
+      result.elog.log_error(algname, "Invalid pwstack_support intervals",
+                            ErrorSeverity::Invalid);
+      return result;
+    }
   }
   if (border_pad < 0 || raygrid.n3 < 2 ||
       TPgrid.n1 < 2 || TPgrid.n2 < 2 || TPgrid.n3 < 2 ||
@@ -293,6 +327,31 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
       continue;
     }
     const double time = std::clamp(lag, t0, endtime);
+    if (!beam_support.empty())
+    {
+      const auto run = std::lower_bound(beam_support.begin(), beam_support.end(),
+          time-endpoint_slop, [](const auto& interval, double first) {
+            return interval.second<first;
+          });
+      const int nearest = static_cast<int>(std::round((time-t0)/dt));
+      const double nearest_time = t0+dt*nearest;
+      const bool on_sample = std::abs(time-nearest_time)<=endpoint_slop;
+      const int left = regular_lookup(time,t0,dt);
+      const double first = on_sample ? nearest_time : t0+dt*left;
+      const double last = on_sample ? first : first+dt;
+      if (run==beam_support.end() || time<run->first-endpoint_slop
+          || first<run->first-endpoint_slop || last>run->second+endpoint_slop)
+      {
+        supported[k] = false;
+        std::fill_n(out,3,0.0);
+        continue;
+      }
+      if (on_sample)
+      {
+        std::copy_n(pwdata.u.get_address(0,nearest),3,out);
+        continue;
+      }
+    }
     const int left = regular_lookup(time, t0, dt);
     if (left < 0)
       std::copy_n(pwdata.u.get_address(0,0), 3, out);

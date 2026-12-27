@@ -207,3 +207,25 @@ def test_migration_masks_unrecorded_lags(receiver_timed, stack_only, smooth):
         np.testing.assert_allclose(
             short_values[..., support], full_values[..., support], rtol=1e-12, atol=1e-13
         )
+
+    # A beam can retain a fixed nominal clock while some intervals have
+    # no contributing station. Endpoints remain live; gap interpolation
+    # and smoothed illumination remain exactly zero in the gap.
+    first, last = start + 4 * short.dt, end - 4 * short.dt
+    short["pwstack_support"] = f"{start:.17g} {first:.17g} {last:.17g} {end:.17g}"
+    gapped = migrate(short)
+    assert gapped.live
+    covered = support & ((lag <= first + 1e-10) | (lag >= last - 1e-10))
+    assert np.any(support & ~covered) and np.all(covered[endpoints.any(axis=1)])
+    for values, original in (
+        (np.asarray(gapped.migrated_data), amplitude),
+        (np.asarray(gapped.domega), np.asarray(reference.domega)),
+        (np.asarray(gapped.dweight), np.asarray(reference.dweight)),
+    ):
+        np.testing.assert_array_equal(values[..., ~covered], 0)
+        np.testing.assert_allclose(
+            values[..., covered], original[..., covered], rtol=1e-12, atol=1e-13
+        )
+
+    short["pwstack_support"] = f"{start:.17g} {end:.17g} {first:.17g} {last:.17g}"
+    assert not migrate(short).live

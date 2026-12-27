@@ -47,6 +47,28 @@ is different from the depth sampled by a nonvertical S ray.
 These checks address path geometry and signed polarization. The legacy
 absolute GRT amplitude weighting is separate.
 
+## Beam support and recorded lags
+
+`pwstack_ensemble` rounds residual moveout to the nearest input sample.
+It adds a station's aperture weight to the denominator only where that
+station contributes a shifted sample. For a short trace, the other stations
+can still supply the beginning or end of the beam. A measured zero
+contributes its weight. Missing samples contribute neither data nor weight.
+
+The beam retains the requested time axis. For a partially supported beam,
+`pwstack_support` stores one or more pairs of inclusive start and end times
+in seconds, separated by whitespace. For example, `0 12 15 80` on a
+one-second grid leaves a gap at 13 and 14 s. Preserve this field when
+saving beams. The standard migration routine checks both endpoints used
+in time interpolation and zeros the amplitude, solid angle and GRT weight
+at unsupported lags. A beam with no contributing samples is dead. For
+older beams without this field, the recorded clock determines support.
+
+When comparing GID receiver functions, check the complete-kernel lag
+ranges in `RFdecon_properties` before stacking. The output wavelet can
+extend beyond the range in which spikes were eligible. Restrict the
+comparison to common lags and allow for residual moveout.
+
 ## Event image accumulation
 
 Serial and distributed migration fold each residual beam onto the configured

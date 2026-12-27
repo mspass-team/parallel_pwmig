@@ -4,6 +4,9 @@
 #include <iostream>
 #include <sstream>
 #include <algorithm>
+#include <iomanip>
+#include <limits>
+#include <locale>
 
 #include "misc/blas.h"
 #include "pwmig/pwmigcore/pwstack.h"
@@ -125,30 +128,6 @@ const double ux, const double uy, double *moveout)
         moveout[i] = ux*deast[i] + uy*dnorth[i];
     }
 }
-void dzero(const int n, double *d, const int inc)
-{
-    int i, ii;
-    for(i=0,ii=0;i<n;++i,ii+=inc) d[ii]=0.0;
-}
-
-
-void vscal(const int n, double *w, const int incw, double *y, const int incy)
-{
-    int i, iw, iy;
-    for(i=0,iw=0,iy=0;i<n;++i,iw+=incw,iy+=incy)
-        y[iy] = w[iw]*y[iy];
-}
-
-
-void vadd(const int n, double *x,const int  incx, double *y,const int  incy)
-{
-    int i, ix, iy;
-    for(i=0,ix=0,iy=0;i<n;++i,ix+=incx,iy+=incy)
-        y[iy] = x[ix] + y[iy];
-}
-
-
-
 /* Applies a simple ramp taper to any weights component that starts
 at zero and then becomes nonzero.  This happens only when the
 pseudostation aperture is depth variable.  */
@@ -328,24 +307,29 @@ LoggingEnsemble<Seismogram> pwstack_ensemble(LoggingEnsemble<Seismogram>& indata
       return ensout;
     }
 
-    int i,j,k;
+    int i,j;
     vector<Seismogram>::iterator iv;
     int nsta = indata.member.size();
-    // This computes the output gather size.  It assumes all data have
-    // a common sample rate and we can just grab the first one in the
-    // list.  It also quietly assumes a relative time base
-    // so all times are computed relative to the start of
-    // each trace.  Caller should guarantee this.
-    // Current versioh assures this with clean_gather procedure
-    //
-    double dt=indata.member[0].dt();
-    int nsin = indata.member[0].npts();
+    // clean_gather supplies a common sample interval on a relative clock.
+    const auto first_live = std::find_if(indata.member.begin(), indata.member.end(),
+        [](const Seismogram& datum) { return datum.live(); });
+    if (first_live == indata.member.end())
+    {
+        ensout.kill();
+        return ensout;
+    }
+    const double dt = first_live->dt();
 
-    Seismogram *stackout;
-
-    int istart = (int)round(tstart/dt);
-    int iend = (int)round(tend/dt);
-    int nsout = iend-istart+1;
+    const double samples = dt>0.0 && std::isfinite(dt)
+        ? std::round(tend/dt) - std::round(tstart/dt) + 1.0 : 0.0;
+    if (!(samples>=1.0 && samples<=std::numeric_limits<int>::max()/3))
+    {
+        ensout.elog.log_error(algname, base_error+"Invalid output sampling or window",
+                              ErrorSeverity::Invalid);
+        ensout.kill();
+        return ensout;
+    }
+    const int nsout = static_cast<int>(samples);
 
     /* Apply front end mutes to all traces */
     for(iv=indata.member.begin();iv!=indata.member.end();++iv) mute.apply(*iv);
@@ -468,7 +452,7 @@ LoggingEnsemble<Seismogram> pwstack_ensemble(LoggingEnsemble<Seismogram>& indata
     // an exception.  It is a case that has to be handled gracefully.
     // it will happen often at the edges of arrays
     //
-    if(stack_count<stack_count_cutoff)
+    if(stack_count==0 || stack_count<stack_count_cutoff)
     {
       stringstream ss;
       ss << base_error << "stack count="<<stack_count
@@ -525,79 +509,11 @@ LoggingEnsemble<Seismogram> pwstack_ensemble(LoggingEnsemble<Seismogram>& indata
     vector <double>moveout(nsta);
     dmatrix stack(3,nsout);
     vector<double>stack_weight(nsout);
-    vector<double>twork(nsout);
-    // New March 2007:  these matrices hold stack members
-    // and associated weights for each sample.
-    // They are used for coherence calculations
-    vector<dmatrix> gather;
-    dmatrix gathwgt(nsout,stack_count);
-    gathwgt.zero();
-    /* Here we compute a vector of sum of weights at each time step
-    and copy only nonzero weight vectors to gathwgt vector.  We do
-    this here because this vector and matrix  are common to all slowness vectors
-    results we compute here. */
-    int icol; // defined here and used in a similar context inside slowness grid loop.
-    for(i=0,icol=0;i<nsta;++i)
-    {
-	    if(use_this_sta[i])
-	    {
-            vadd(nsout,weights.get_address(i,0),nsta,&(stack_weight[0]),1);
-            dcopy(nsout,weights.get_address(i,0),nsta,
-                            gathwgt.get_address(0,icol),1);
-	          ++icol;
-	    }
-    }
-   /* Find the first sample with a sum of wts above the threshold */
-   /* This loop goes with the relic below - it also needs to be deleted
-   when confirmed it is not necessary
-    int stack_start;
-    for(i=0;i<nsout;++i)
-    {
-	    if(stack_weight[i]>WEIGHT_MINIMUM)
-      {
-		    stack_start=i;
-		    break;
-	    }
-    }
-    */
-
-    /* Return -3 to signal to not use this pseudostation if the
-    first sample that satisfied the above test is after the
-    stack mute zone.  If running in verbose mode issue a diagnostic
-    as a user can get into trouble with variable apertures
-    and this necessary detail. */
-    /* New TopMute will kill any data with this condition.  For now
-    I'll comment this section out */
-    /*===============DELETE WHEN clear not needed=================
-    if((stack_start*dt)>stackmute.t1)
-    {
-      stringstream ss;
-      ss<<base_error<<"stack start time="<<stack_start*dt
-        << " is greater than the specified end of the stack top mute zone="
-        << stackmute.t1()<<endl
-        <<"Null return as this is known to produce invalid data";
-      ensout.elog.log_error(ss.str(),ErrorSeverity::Invalid);
-      return ensout;
-    }
-	return(-3);
-  ====================================*/
     /* One last step to clean up the weights array.  If the aperture
     width increases with depth we need to taper the leading edge to
     avoid transients.   This rather inelegant procedure does this.
     It will do nothing if the aperture is constant for all lags */
     taper_weights_array(weights,use_this_sta,dt,aperture_taper_length);
-
-    /* Create the working gather build as 3 matrices, one for each channel,
-    with stack_count columns per member.   More logical than a 3d array
-    in this case in the authors view. */
-    for(i=0;i<3;++i)
-    {
-        gather.push_back(dmatrix(nsout,stack_count));
-    }
-
-    //
-    // Loop over slowness grid range storing results in new output ensemble
-    //
 
     int iu,ju,gridid;
     double ux,uy,dux,duy;
@@ -609,13 +525,8 @@ LoggingEnsemble<Seismogram> pwstack_ensemble(LoggingEnsemble<Seismogram>& indata
     {
         for(ju=0;ju<ugrid.uy_size();++ju,++gridid)
         {
-            int iend_this;
-            int ismin;
-
             stack.zero();
-            for(i=0;i<3;++i)gather[i].zero();
-
-            dzero(nsout,&(stack_weight[0]),1);
+            std::fill(stack_weight.begin(), stack_weight.end(), 0.0);
 
             /* The input gather is assumed prealigned with the slowness
             vector defined by ux0,uy0.  We use relative moveouts
@@ -628,162 +539,108 @@ LoggingEnsemble<Seismogram> pwstack_ensemble(LoggingEnsemble<Seismogram>& indata
             // moveout computed here and used below assumes the
             // data are aligned on the P arrival
             compute_pwmoveout(nsta,&(deast[0]),&(dnorth[0]),dux,duy,&(moveout[0]));
-            for(i=0,icol=0,iv=indata.member.begin(),iend_this=0,ismin=nsout;
-                iv!=indata.member.end();++iv,++i)
+            for (i=0; i<nsta; ++i)
             {
-                int is0,ietest, is, ns_to_copy;
-                int j0;
-                double lag;
-                nsin=iv->npts();
-                //
-                // Completely drop data for stations not marked with tiny or zero weight
-                //
-                if(use_this_sta[i])
+                if (!use_this_sta[i])
+                    continue;
+                const auto& member = indata.member[i];
+                const size_t nsin = std::min<size_t>(member.npts(), member.u.columns());
+                const double offset = std::round((tstart-member.t0()+moveout[i])/dt);
+                if (!(offset > -nsout && offset < nsin))
+                    continue;
+                // At output index j, use input j+shift and its aperture weight
+                // only where both sample indices exist.
+                const auto input_start = static_cast<size_t>(std::max(0.0, offset));
+                const auto output_start = static_cast<int>(std::max(0.0, -offset));
+                const int count = std::min<size_t>(nsin-input_start, nsout-output_start);
+                for (int n=0; n<count; ++n)
                 {
-
-                    lag = tstart - (iv->t0()) + moveout[i];
-                    is0=(int)round(lag/dt);
-                    if(is0>=0)
-                    {
-                        // This block is for positive moveout = negative shift
-                        j0=0;
-                        is=is0;
-                        ismin=min(is,ismin);
-                        ietest=is0+nsout-1;
-                        if(ietest<=nsin)
-                        {
-                            ns_to_copy=nsout;
-                            iend_this=nsout;
-                        }
-                        else
-                        {
-                            ns_to_copy=nsin-is0;
-                            iend_this=max(ns_to_copy,iend_this);
-                        }
-                    }
-                    else
-                    {
-                        // This block is for negative moveout=positive shift
-                        j0=-is0;                  // j0 always positive here
-                        is=0;
-                        ismin=0;
-                        ns_to_copy=nsout-j0;
-                        if(ns_to_copy>nsin)
-                        {
-                            ns_to_copy=nsin-j0;
-                            iend_this=max(nsin,iend_this);
-                        }
-                        else if(ns_to_copy<=0)
-                        {
-                            ns_to_copy=0;
-                        }
-                        else
-                        {
-                            iend_this=nsout;
-                        }
-                    }
-
-                    if(ns_to_copy>0)
-                    {
-                        for(j=0;j<3;++j)
-                        {
-                            dzero(nsout,&(twork[0]),1);
-                            // This is a slow way to copy these
-                            // data to twork, but it is safe.
-                            // An earlier version had a problem
-                            // with stray indices.
-                            int kk,jj;
-                            for(k=0,kk=is,jj=j0;
-                                (k<ns_to_copy)&&(kk<nsin)&&(jj<nsout);
-                                ++k,++jj,++kk)
-                            {
-                                twork[jj]=iv->u(j,kk);
-                                gather[j](jj,icol)=twork[jj];
-                            }
-
-                            vscal(nsout,weights.get_address(i,0),nsta,&(twork[0]),1);
-                            vadd(nsout,&(twork[0]),1,stack.get_address(j,0),3);
-                            //mp.load(stack,string("stack"));
-			    /* We accumulate the stack_weight vector only on the first component. */
-			    if(j==0) vadd(nsout,weights.get_address(i,0),nsta,&(stack_weight[0]),1);
-                        }
-                        ++icol;
-                    }
-                }
-            }
-            // normalize the stack.
-            // not trivial for a variety of reasons
-	    // This uses a threshold to avoid divide by zero but
-	    // no other complexity.
-	    for(i=0;i<nsout;++i)
-            {
-                if(stack_weight[i]>WEIGHT_MINIMUM)
-                {
-                    for(j=0;j<3;++j) stack(j,i)/=stack_weight[i];
-                }
-                else
-                {
-                    for(j=0;j<3;++j) stack(j,i)/=WEIGHT_MINIMUM;
+                    const int out = output_start+n;
+                    const double weight = weights(i,out);
+                    if (weight<=0.0)
+                        continue;
+                    for (int component=0; component<3; ++component)
+                        stack(component,out) += weight*member.u(component,input_start+n);
+                    stack_weight[out] += weight;
                 }
             }
 
-            // Create the output stack as a 3c trace object and copy
-            // metadata from the input into the output object.
-            stackout = new Seismogram(nsout);
-            /* copy the input ensemble's metadata to stackout.
-            We add to it later, but we use this mechanism to pass
-            global metadata to from the input ensemble to the stacks
-            Note in older versions this was done with a selective copy.
-            (copy_selected_metadata function).
-            Note this is an obscure trick with inheritance in C++
-            */
-            stackout->Metadata::operator=(indata);
-            /*
-            stackout->dt=dt;
-            stackout->t0=tstart;
-            stackout->live=true;
-            stackout->u=stack;
-            */
-            stackout->set_dt(dt);
-            stackout->set_t0(tstart);
-            stackout->set_live();
-            stackout->set_npts(nsout);
-            dcopy(3*nsout,stack.get_address(0,0),1,stackout->u.get_address(0,0),1);
-            stackout->set_tref(TimeReferenceType::Relative);
-            /*
-            copy_selected_metadata(dynamic_cast<Metadata&>(indata),
-                dynamic_cast<Metadata&>(*stackout),mdlcopy);
-                */
-            stackout->put("ix1",ix1);
-            stackout->put("ix2",ix2);
-            stackout->put("ux",ux);
-            stackout->put("uy",uy);
-            stackout->put("gridid",gridid);
-            stackout->put("dux",dux);
-            stackout->put("duy",duy);
-            stackout->put("ux0",ux0);
-            stackout->put("uy0",uy0);
+            int supported = 0;
+            for (i=0; i<nsout; ++i)
+                if (stack_weight[i]>0.0)
+                {
+                    ++supported;
+                    const double denominator = std::max(stack_weight[i], WEIGHT_MINIMUM);
+                    for (j=0; j<3; ++j)
+                        stack(j,i) /= denominator;
+                }
+
+            ensout.member.emplace_back(nsout);
+            auto& stackout = ensout.member.back();
+            stackout.Metadata::operator=(indata);
+            stackout.erase("pwstack_support");
+            if (supported>0 && supported<nsout)
+            {
+                std::ostringstream runs;
+                runs.imbue(std::locale::classic());
+                runs << std::setprecision(std::numeric_limits<double>::max_digits10);
+                for (i=0; i<nsout;)
+                {
+                    if (stack_weight[i]==0.0)
+                    {
+                        ++i;
+                        continue;
+                    }
+                    const int first = i++;
+                    while (i<nsout && stack_weight[i]>0.0)
+                        ++i;
+                    if (runs.tellp()>0)
+                        runs << ' ';
+                    runs << tstart+dt*first << ' ' << tstart+dt*(i-1);
+                }
+                stackout.put("pwstack_support",runs.str());
+            }
+            stackout.set_dt(dt);
+            stackout.set_t0(tstart);
+            stackout.set_live();
+            stackout.set_npts(nsout);
+            dcopy(3*nsout,stack.get_address(0,0),1,stackout.u.get_address(0,0),1);
+            stackout.set_tref(TimeReferenceType::Relative);
+            stackout.put("ix1",ix1);
+            stackout.put("ix2",ix2);
+            stackout.put("ux",ux);
+            stackout.put("uy",uy);
+            stackout.put("gridid",gridid);
+            stackout.put("dux",dux);
+            stackout.put("duy",duy);
+            stackout.put("ux0",ux0);
+            stackout.put("uy0",uy0);
             /* may want to output a static here, but it is probably better to
             just keep a good estimate of elevation and deal with this in the
             migration algorithm.  Note this is a name change for the key.  In
             the original pwmig package this was just elev.  Changed here to
             mesh with naming in the python wrapper for this function.
             That is fragile to beware. */
-            stackout->put("pseudostation_elev",avg_elev);
-            stackmute.apply(*stackout);
+            stackout.put("pseudostation_elev",avg_elev);
+            if (supported>0)
+                stackmute.apply(stackout);
+            else
+                stackout.kill();
             if(save_history)
             {
-              stackout->new_ensemble_process(algname,algid,
+              stackout.new_ensemble_process(algname,algid,
                 AtomicType::SEISMOGRAM,phvec,true);
             }
-            ensout.member.push_back(*stackout);
-            delete stackout;
         }
     }
     /* Essential to do this for new implementation with a live attribute
     for the ensmble.  Could have been done earlier but at the exit of this
     loop is the more obvious place. */
-    ensout.set_live();
+    if (std::any_of(ensout.member.begin(), ensout.member.end(),
+        [](const Seismogram& datum) { return datum.live(); }))
+        ensout.set_live();
+    else
+        ensout.kill();
     return(ensout);
 }
 
