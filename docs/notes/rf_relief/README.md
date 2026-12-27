@@ -45,17 +45,17 @@ between the two exports.
 |---|---|---|
 | Original rays | [Original component migration](https://github.com/mspass-team/parallel_pwmig/tree/b4f2ca3b8d4e51276f629a35a062c6642d900f37), bottom clock | Original ray grid and interpolation |
 | Residual S rays | [Corrected incident and scattered rays](https://github.com/mspass-team/parallel_pwmig/tree/183fe4fd88c341e5cc2f71b1bc579448fd79d1cd), receiver clock | Previous vector interpolation |
-| Residual S rays + bounded remap | Same corrected rays and receiver clock | [Recorded beam times](https://github.com/mspass-team/parallel_pwmig/commit/a7aba1e62a98d1671570fee1f0a43d3d24c9f905) and [eight-corner cell interpolation](https://github.com/mspass-team/parallel_pwmig/commit/2943db203e62a6560b4a44c73ce2d680a3eb8f9a) |
+| Trilinear P and image sampling | Same S rays and receiver clock with [P time and tangent interpolated in the containing cell](https://github.com/mspass-team/parallel_pwmig/commit/522eb0931e202136dd7994895e454e675fc00c1a) | [Shifted station support](https://github.com/mspass-team/parallel_pwmig/commit/02bbbbd9c207d47b82c911176b9d2a4589387447) and [eight-corner image interpolation](https://github.com/mspass-team/parallel_pwmig/commit/2943db203e62a6560b4a44c73ce2d680a3eb8f9a) |
 
-The first comparison includes changes in polarization and geometric
-weighting as well as ray paths and timing. The second isolates time
-support and spatial remapping. The table counts positive radial amplitudes
+The first comparison changes polarization, geometric weighting, ray
+paths and timing. The second checks P-time sampling, beam support and
+spatial remapping together. The table counts positive radial amplitudes
 at the prescribed interfaces. Each value comes from a linear interpolation
 between native depth samples on the common aperture. The same mask
 requires both incident directions throughout the displayed ±100 km
 window for all configurations, including the flat control.
 
-| Synthetic input | Original rays | Residual S rays | With bounded remap |
+| Synthetic input | Original rays | Residual S rays | Trilinear P and image sampling |
 |---|---:|---:|---:|
 | DGRtm d410 | 0/83 | 83/83 | 83/83 |
 | SPECFEM3D d410 | 0/83 | 83/83 | 83/83 |
@@ -66,13 +66,14 @@ window for all configurations, including the flat control.
 from the first comparison. With the corrected geometry, both solvers
 already give a positive response at each prescribed interface. For d660
 the strongest absolute sample within ±55 km of 660 km is positive at
-all 80 nodes. Its depth RMSE changes from 4.62 to 4.50 km on DGRtm and
-from 7.04 to 6.81 km on SPECFEM3D with bounded remapping. These changes
-are smaller than a single depth sample.
+all 80 nodes. With trilinear P and image sampling, its depth RMSE
+changes from 4.62 to 4.56 km on DGRtm and remains 7.04 km on
+SPECFEM3D to two decimal places. The change is smaller than one
+depth sample.
 
 At d410, a side lobe often wins the same absolute-peak search. With the
-bounded remap the search reaches an edge at 34 of 83 DGRtm nodes and
-65 of 83 SPECFEM3D nodes. The true interface passes through a positive
+updated sampling the search reaches an edge at 33 of 83 DGRtm nodes
+and 64 of 83 SPECFEM3D nodes. The true interface passes through a positive
 lobe in both sections. A blind peak picker can still follow the wrong
 lobe. The [score table](gcl_scores.csv) keeps every edge hit and its
 depth error. It also gives the target-to-flank power ratio using ±25 km
@@ -127,12 +128,49 @@ Removing GRT changes amplitude units. Widths use only positive interior
 lobes with two half-height crossings in both corrected receiver-clock
 images. Compare the corresponding sample counts alongside their medians.
 
+## Output shaping and focus on the same spikes
+
+![Output wavelets, signed sections and profiles with common amplitudes](gcl_shaping.png)
+
+A separate experiment used three USArray station layouts and 216
+SPECFEM3D records per model. Flat and undulating interfaces were
+simulated without added observational noise. A pre-P interval from
+−141 to −31 s supplied the solver noise estimate. We retained the
+same group-sparse SV/L spike series for all five outputs within each
+model. The three unrestricted Ricker pulses have equal zero-lag
+amplitude. The two band-limited versions retain the amplitude loss
+from restricting the pulse to 0.064–0.120 Hz. All five outputs use
+the same beam geometry, native radial normalization and display scale.
+
+| Horizon | Supported columns at the interface | Matched widths | 0.125 Hz FWHM | 0.250 Hz FWHM | Amplitude at 0.250 Hz relative to 0.125 Hz |
+|---|---:|---:|---:|---:|---:|
+| d410 | 7/11 | 7 | 31.2 km | 29.9 km | 22.2% |
+| d660 | 7/11 | 6 | 31.9 km | 30.5 km | 21.5% |
+
+Widths are medians over columns with two half-height crossings for
+every pulse. The search uses ±35 km from the known surface. Amplitude
+ratios are medians of paired magnitudes at the nearest native depth
+sample to that surface. The background measure in the [table of
+measurements](gcl_shaping.csv) is the RMS amplitude 45–85 km from it.
+Gray cells lack coverage from at least one of the three layouts.
+The nearest completely supported d410 profile is at E −80 km.
+The d660 crossing at E +240 km is fully supported.
+
+The higher peak frequency narrows the displayed lobe by less than
+one 5 km sample and reduces the amplitude at the interface. Median
+peaks remain 8.1–11.2 km shallow on the undulating model. This
+experiment measures the effect of shaping a fixed spike sequence.
+The resolving bandwidth needs independent waveform evidence.
+
 ## Irregular-array coverage on measured USArray data
 
-A separate comparison held 1,143 measured station records fixed in 16
+An isolated [image-remapping comparison](https://github.com/mspass-team/parallel_pwmig/commit/2943db203e62a6560b4a44c73ce2d680a3eb8f9a)
+held 1,143 measured station records fixed in 16
 regional panels from 15 distinct earthquakes. A total of 1,141 records
 contributed to 16,665 beams. These are 16 grids of 19 × 15 × 165 samples.
 Counts include separate observations of the same geographic locations.
+This comparison predates the P-time interpolation and shifted-station
+changes. It isolates the image support fixes on the same beams.
 
 | Window | Grid samples | Negative solid angle before | Negative solid angle after |
 |---|---:|---:|---:|
@@ -153,7 +191,34 @@ excluded 542 samples, all outside both depth windows. These are tests of
 valid coverage. Field depths and lateral resolution still require
 independent observations.
 
-[Regional coverage and support masks](gcl_coverage.csv)
+### Coverage after checking incident P times
+
+The [containing-cell check](https://github.com/mspass-team/parallel_pwmig/commit/a26534bd94d956141d54e2c57775102f2c85785b)
+can start from the previous verified cell along a ray when a grid lookup
+misses the correct cell. All 24 regular-array volumes using the updated
+P interpolation reproduced every stored sample, coordinate and mask
+after this change.
+
+For the irregular arrays, two independent RF comparisons used the
+same 1,143 records, 1,141 contributing traces and 16,659 accepted beams.
+Six additional ray tips at 821.78–821.99 km fell outside the incident
+grid. The test checked every possible P cell for those tips and excluded
+the affected beams. The earlier remapping comparison above used 16,665
+beams.
+
+| Window | Valid samples with bounded image remapping | Valid samples with verified P and image cells |
+|---|---:|---:|
+| Full grid | 390,155 | 390,142 |
+| Within 85 km of d410 | 84,049 | 84,049 |
+| Within 85 km of d660 | 89,874 | 89,874 |
+
+The four- and seven-method comparisons used identical beam membership.
+The table reports the seven-method run with a common untapered time
+window. The four-method kernel-length comparison uses a narrower time
+window shared by all four RF inputs. Neither run produced negative
+solid angles. The [coverage table](gcl_coverage.csv) distinguishes
+the original interpolation, bounded image remapping and the verified
+P and image cells.
 
 ## Related experiments
 
