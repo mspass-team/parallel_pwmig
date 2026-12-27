@@ -1,5 +1,57 @@
 # Direct PWMIG images of d410 and d660
 
+## Original master and five migration operators
+
+The [original master at b4f2ca3](https://github.com/mspass-team/parallel_pwmig/tree/b4f2ca3b8d4e51276f629a35a062c6642d900f37)
+and the five operators below use the same signed group-sparse receiver
+functions within each solver and scene. Each elastic solver supplies 287
+records from four USArray layouts, Great Lakes 201141 and 208672 and
+Southeast 197902 and 207919. The display intersects all six footprints
+over the full ±85 km depth intervals. This leaves 139 columns at d410
+and 143 at d660 on a 90 km horizontal chart with 5 km depth sampling.
+
+![Signed amplitudes at fixed depths of 410 and 660 km for the undulating model](comparison/rough-plan.png)
+
+![East–west signed sections and profiles through the marked intersections](comparison/rough-east-west.png)
+
+![North–south signed sections and profiles through the same intersections](comparison/rough-north-south.png)
+
+The maps sample the nominated depths even where the actual boundary has
+moved. The sections show the prescribed depth in black. Both cuts meet at
+E −270 km, N +180 km for d410 and E −90 km, N −270 km for d660.
+The black curves are evaluation overlays. No peak alignment, sign change
+or fitted depth shift enters the images. Each column uses its own printed
+symmetric scale, held fixed across depths, scenes and solvers. Use the
+[native profile samples](comparison/vertical-profiles.csv) for amplitudes.
+
+* **Original master** uses the native spherical rays, bottom-referenced
+  clock and solid-angle normalization. The radial response at the prescribed
+  undulating interfaces is negative in both solvers. Its largest positive
+  d410 sample often lies at the edge of the search interval. That sample
+  cannot be interpreted as the boundary depth.
+* **Matched beam** uses receiver timing, planar traced geometry and the
+  actual solid-angle and GRT weights in the denominator. **Power PSF**
+  applies the aperture reliability to both sums. **Signed planes** fits
+  the signed station plane amplitudes with a fixed 0.05 ridge.
+* **Fresnel adjoint** and **Joint least squares** use the station records
+  directly. They show the projected adjoint and a ten-step volume solve.
+  These are full-operator comparisons. More than one physical assumption
+  changes between the first two columns.
+
+Every current method gives a positive sample at the prescribed rough
+boundary on the shared footprint in both solvers. The flat control has
+one nonpositive d660 sample per solver in the power-PSF column.
+The [signed peak diagnostics](comparison/measurements.csv) use the
+native 5 km depth samples. The comparison uses clean synthetics and
+does not measure robustness to field noise.
+
+**Flat controls** use the same records, cuts, signed scales and footprint.
+[Plan views](comparison/flat-plan.png) ·
+[East–west sections](comparison/flat-east-west.png) ·
+[North–south sections](comparison/flat-north-south.png)
+
+## Other experiments
+
 [Model and migrate signed station RFs with paired elastic Kirchhoff operators](kirchhoff.md).
 
 [Check absolute phase, finite-aperture weighting and signed plane decomposition on refined flat and undulating models](aperture.md).
