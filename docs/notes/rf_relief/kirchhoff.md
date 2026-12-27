@@ -232,6 +232,58 @@ residual updates borrow from [least-squares Kirchhoff migration](https://doi.org
 and [plane-wave least-squares RTM](https://doi.org/10.1190/geo2012-0377.1).
 The propagator here is a ray approximation to the elastic Green tensor.
 
+## USArray direction check
+
+The field comparison below uses the corrected production beam stack as
+the reference. The original spherical master has a smaller usable
+footprint. The [master comparison](README.md) keeps that geometry separate.
+
+The frozen data contain 143 events, 257 regional layouts and 15,843
+contributing receiver appearances in eight regions. Each image uses the
+same station-local 20 Hz group-sparse RFs, with one 0.125 Hz output shaper.
+For the station operator the admitted RF interval is −2 to 92 s and the
+impulse retains the ±9 s wavelet support. The grid is 30 km horizontally
+and 5 km in depth. The slowness taper ends at 0.45 / (30 × 0.22) s/km.
+We used an Earth-flattened IASP91 background, a 0.125 Hz lateral basis
+with Vs = 5 km/s and an excess-lag decay frequency of 0.045 Hz.
+In each split use the reciprocal of the SV mean-square amplitude from
+−30 to −5 s plus its station median as the precision. Normalize the precisions to
+unit sum in each direction sector.
+
+The direction folds keep event families together. At every depth in
+the ±85 km interval both folds and the full image require three source
+families and two sectors. The additional two-sector check at all
+interpolation corners retains all 1,006 d410 and 1,125 d660 columns.
+Contrast is 10 log₁₀ of the mean squared amplitude within ±25 km divided
+by the average power in the two 45–85 km flanks. It includes side lobes
+and real structure in the background. The direction cosine uses the
+signed target samples. Peak measurements use the largest absolute
+sample within ±55 km, with positive interior picks required in both
+methods. Half-height widths require two crossings. Depth disagreement
+is the RMS difference between direction folds on common positive picks.
+
+![Regional power, width and repeatability changes](comparison/regional.png)
+
+Against sector-balanced beams, median d660 contrast increased 1.21 dB
+in the eight-region comparison, with gains in seven regions. The
+positive lobe narrowed 3.68 km and the paired directional depth
+disagreement fell 1.96 km. The cosine rose 0.023. The separate power
+ratios against the shallow and deep backgrounds changed by +2.20 and
+−0.73 dB. The d410 contrast rose 1.30 dB and the cosine changed by
+−0.012. Northern Rockies d410 had only nine common positive depth pairs,
+below the 12-pair reporting threshold.
+
+The [regional measurements](comparison/regional-effects.csv) also give
+the unbalanced native beam reference, the earlier station adjoint, the
+compensated matched-pulse adjoint and a pooled projected score. Against
+the native beam weights the d660 contrast change was +0.84 dB and the
+cosine change was −0.069. Relative to the previous projected station
+adjoint the corresponding changes were +2.30 dB and +0.143.
+The different comparisons use the same geographic columns. Their
+positive-pick subsets can differ. These exploratory tests do not
+establish absolute field depths or an increase in lateral resolution.
+All new choices are opt-in.
+
 ## Independent controls
 
 On a 610.23 km horizontal weak boundary in a uniform medium with

@@ -1,12 +1,12 @@
 # Direct PWMIG images of d410 and d660
 
-## Original master and six migration operators
+## Original master and seven migration operators
 
 The [original master at b4f2ca3](https://github.com/mspass-team/parallel_pwmig/tree/b4f2ca3b8d4e51276f629a35a062c6642d900f37)
-and the six operators below use the same signed group-sparse receiver
+and the seven operators below use the same signed group-sparse receiver
 functions within each solver and scene. Each elastic solver supplies 287
 records from four USArray layouts, Great Lakes 201141 and 208672 and
-Southeast 197902 and 207919. The display intersects all seven footprints
+Southeast 197902 and 207919. The display intersects all eight footprints
 over the full ±85 km depth intervals. This leaves 139 columns at d410
 and 143 at d660 on a 90 km horizontal chart with 5 km depth sampling.
 
@@ -37,7 +37,11 @@ The printed scales stay fixed across depths, scenes and solvers. Use the
   records, 36 km grid, signed longitudinal pulses, angular support and
   Fresnel projection. The [compensated aperture](kirchhoff.md#compensating-a-finite-aperture)
   pairs an exponential excess-time taper with its temporal correction.
-  **Joint least squares** uses ten iterations with the original aperture.
+  **Sector stack** reduces the same compensated signed gradients and
+  illumination by azimuth (32°, 144°, 201°, 280°). The projected weight
+  sets its own amplitude scale. All four sectors support both plan
+  slices. **Joint least squares** uses ten iterations with the original
+  aperture.
 
 The first two columns differ in geometry, timing and normalization.
 The two adjoint columns isolate the aperture change. In the undulating
@@ -56,6 +60,8 @@ does not measure robustness to field noise.
 [Plan views](comparison/flat-plan.png) ·
 [East–west sections](comparison/flat-east-west.png) ·
 [North–south sections](comparison/flat-north-south.png)
+
+[Compare the operators on measured USArray data with disjoint incidence directions](kirchhoff.md#usarray-direction-check).
 
 ## Other experiments
 
