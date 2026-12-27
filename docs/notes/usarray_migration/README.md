@@ -3,8 +3,10 @@
 The receiver functions, stations and beam samples are fixed in this
 comparison. Each column changes the migration operator. The experiment
 uses 189,907 plane-wave beams in 257 regional event panels from 143
-earthquakes. The local group-sparse RFs use the original matched USArray
-cohort, 0.064–0.120 Hz inversion and a 0.125 Hz output Ricker. The EARS
+earthquakes. The local group-sparse RFs use the same 14,434 contributing USArray
+records at 20 samples per second with no additional inversion bandpass.
+All five stages use the default 0.125 Hz Ricker output. The corrected-ray
+column exactly reproduces the archived default images in all 257 panels. The EARS
 archive determines which records can be compared. No EARS waveform
 enters these sections.
 
@@ -60,20 +62,36 @@ South Central. Missing regions have no score.
 ![Paired contrast and directional consistency across the five migration stages](paired-scores.png)
 
 The target power covers ±25 km. The background is the mean power of the
-two 45–85 km flanks. The lateral cosine compares the two directional
-stacks after removing each depth's horizontal mean. On the intersection
-with the original rays, the median within-region contrast change after
-geometry and timing repairs is +1.41 dB at d410 and +3.51 dB at d660.
-The corresponding lateral cosine changes are −0.193 and +0.223.
-These changes include several geometry fixes. They cannot be assigned
-to an individual correction in the second column.
+two 45–85 km flanks. The raw cosine compares the two signed directional
+stacks. The lateral cosine removes each depth's horizontal mean first.
+Its margin subtracts the larger absolute lateral cosine of the two flanks.
+On the overlap with the original rays, the median within-region contrast
+change after the combined geometry and timing corrections is +4.54 dB
+at d410 and +5.86 dB at d660. Raw cosine changes by +0.523 and +0.740.
+The lateral margins change by −0.283 and +0.124. These changes include
+several repairs and cannot be assigned to any single one.
 
 The [five-stage measurements](five-stages.csv) and the
 [four-stage measurements](four-stages.csv) use different masks.
 Dropping the original operator from the intersection admits all eight
-regions at both depths. On that wider mask, adding the 3-D delay, then
-the Ricker projection, then angular weighting changes d660 contrast
-by median paired differences of +0.117, +0.085 and −0.264 dB.
-The field data support retaining the additional terms as separate
-options. The [synthetic comparison](../ray_kernel.md#signed-response-on-the-same-beams)
+regions at both depths. The table gives medians of
+[within-region changes](paired-effects.csv) on this broader mask.
+Width is the full width at half maximum of an interior positive peak,
+using only nodes with both crossings in each of the two images. The
+minimum of 12 common columns also applies to the width comparison.
+
+| Added term | Depth | Contrast (dB) | Raw cosine | Lateral margin | Width (km) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 3-D differential time | d410 | −0.213 | +0.001 | −0.015 | +0.146 |
+| 3-D differential time | d660 | +0.009 | +0.014 | +0.079 | +0.550 |
+| Signed projection | d410 | −0.449 | −0.016 | −0.007 | −0.102 |
+| Signed projection | d660 | −1.152 | −0.076 | −0.021 | −1.945 |
+| Elastic angle weight | d410 | −0.084 | −0.017 | +0.008 | +0.082 |
+| Elastic angle weight | d660 | −0.325 | +0.004 | +0.009 | −0.057 |
+
+All eight d660 comparisons show a narrower lobe after signed projection.
+All eight also show lower power contrast and lower raw directional cosine.
+The width alone therefore gives insufficient evidence for improved
+spatial resolution. The corrected point sample remains the reference.
+The [synthetic comparison](../ray_kernel.md#signed-response-on-the-same-beams)
 uses known depths to test timing and polarity independently.
