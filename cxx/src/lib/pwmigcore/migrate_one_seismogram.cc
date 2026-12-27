@@ -102,6 +102,92 @@ struct BeamRayKernel
     return true;
   }
 };
+
+using Direction = std::array<double,3>;
+
+Direction difference(const Cartesian_point& a, const Cartesian_point& b)
+{
+  return {a.x1-b.x1, a.x2-b.x2, a.x3-b.x3};
+}
+
+double dot(const Direction& a, const Direction& b)
+{
+  return a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+}
+
+Direction cross(const Direction& a, const Direction& b)
+{
+  return {a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]};
+}
+
+Direction unit(Direction a)
+{
+  const double length = std::hypot(a[0],a[1],a[2]);
+  if (length==0.0 || !std::isfinite(length))
+    throw MsPASSError("Invalid direction in S polarization transport",
+                      ErrorSeverity::Invalid);
+  for (double& x : a)
+    x /= length;
+  return a;
+}
+
+void parallel_transport_s(dmatrix& data, GCLgrid& parent,
+                          const GCLvectorfield3d& ray, int i, int j,
+                          const dmatrix& p, const dmatrix& s)
+{
+  const int top=ray.n3-1;
+  const auto origin=parent.gtoc(0.0,0.0,0.0);
+  const auto station=parent.geo_coordinates(i,j);
+  const auto east=unit(difference(parent.gtoc(0.0,station.lon+M_PI/2.0,1.0),origin));
+  const auto vertical=unit(difference(parent.get_coordinates(i,j),origin));
+  std::array<Direction,3> axes{east,cross(vertical,east),vertical};
+  const auto outgoing = [&s](int k) {
+    return unit({s(0,k),s(1,k),s(2,k)});
+  };
+  auto previous=ray.val[i][j][top][8]==1.0 ? outgoing(0)
+    : unit(difference(ray.get_coordinates(i,j,top),ray.get_coordinates(i,j,top-1)));
+  for (int k=0; k<=top; ++k)
+  {
+    const int index=top-k;
+    if (ray.val[i][j][index][8]==0.0)
+      continue;
+
+    const auto current=outgoing(k);
+    const auto rotation=cross(previous,current);
+    const double denominator=1.0+dot(previous,current);
+    if (denominator<=1.0e-12)
+      throw MsPASSError("Antiparallel adjacent S directions cannot be transported",
+                        ErrorSeverity::Invalid);
+    // Rodrigues rotation written using the unnormalized rotation axis.
+    for (auto& axis : axes)
+    {
+      const auto first=cross(rotation,axis);
+      const auto second=cross(rotation,first);
+      for (int n=0; n<3; ++n)
+        axis[n] += first[n]+second[n]/denominator;
+    }
+    previous=current;
+
+    const auto incident=unit({p(0,k),p(1,k),p(2,k)});
+    auto transverse=cross(incident,current);
+    if (dot(transverse,transverse)<1.0e-14)
+    {
+      const auto up=unit(difference(ray.get_coordinates(i,j,index),origin));
+      transverse=cross(current,up);
+      if (dot(transverse,transverse)<1.0e-14)
+        transverse=cross(current,axes[1]);
+    }
+    transverse=unit(transverse);
+    const auto radial=cross(current,transverse);
+    Direction signal{};
+    for (int n=0; n<3; ++n)
+      for (int component=0; component<3; ++component)
+        signal[n] += axes[component][n]*data(component,k);
+    data(0,k)=dot(transverse,signal);
+    data(1,k)=dot(radial,signal);
+    data(2,k)=dot(current,signal);
+  }
+}
 }
 
 /* The GCL interfaces include legacy non-const point queries. */
@@ -163,6 +249,17 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
   bool use_3d_vmodel=control.get_bool("use_3d_velocity_model");
   bool use_grt_weights=control.get_bool("use_grt_weights");
   bool stack_only=control.get_bool("stack_only");
+  const bool ps_phase_gradient = use_grt_weights && !stack_only &&
+    control.is_defined("ps_phase_gradient") &&
+    control.get_bool("ps_phase_gradient");
+  if (ps_phase_gradient && !receiver_timed)
+    throw MsPASSError("ps_phase_gradient requires receiver-timed Ps migration",
+                      ErrorSeverity::Invalid);
+  const bool transport_s_polarization = control.is_defined("transport_s_polarization") &&
+    control.get_bool("transport_s_polarization");
+  if (transport_s_polarization && !traced)
+    throw MsPASSError("transport_s_polarization requires a traced S path",
+                      ErrorSeverity::Invalid);
   int border_pad = control.get_int("border_padding");
 	double zpad = control.get_double("depth_padding_multiplier");
   //bool rcomp_wt=control.get_bool("recompute_weight_functions");
@@ -602,13 +699,18 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
   // ray point in space.
   //
   //cout << "Calling extract gridline with i,j,n3="<<i<<", "<<j<<", "<<n3<<endl;
-  const std::unique_ptr<dmatrix> path(
-    extract_gridline(raygrid,i,j,raygrid.n3-1,3,true));
-  /* Old version used ustack here.  This is more correct as that is an
-  approximation.  that was an error in the old version that could create
-  a small difference for a test data set comparison */
-  Ray_Transformation_Operator trans_operator(parent,*path,incident.azimuth(),nup);
-  result.migrated_data=trans_operator.apply(result.migrated_data);
+  if (transport_s_polarization)
+    parallel_transport_s(result.migrated_data,parent,*traced,i,j,gradTp,gradTs);
+  else
+  {
+    const std::unique_ptr<dmatrix> path(
+      extract_gridline(raygrid,i,j,raygrid.n3-1,3,true));
+    /* Old version used ustack here.  This is more correct as that is an
+    approximation.  that was an error in the old version that could create
+    a small difference for a test data set comparison */
+    Ray_Transformation_Operator trans_operator(parent,*path,incident.azimuth(),nup);
+    result.migrated_data=trans_operator.apply(result.migrated_data);
+  }
   /*
   std::cout << "Debug migrate_one_seismogram:  "
   << "Entered weight computation block with stack_only="<<stack_only<<endl;
@@ -643,6 +745,14 @@ std::cout << "Debug migrate_one_seismogram:  "
 << "Calling compute_weight_for_path gradTP and gradTs sizes"
 << gradTp.columns()<<" "<<gradTs.columns()<<std::endl;
 */
+      if (ps_phase_gradient)
+      {
+        // gradTs points to the receiver. The derivative with respect to
+        // the conversion point has the opposite sign.
+        for (size_t k=0; k<gradTs.columns(); ++k)
+          for (int component=0; component<3; ++component)
+            gradTs(component,k) = -gradTs(component,k);
+      }
       result.dweight=compute_weight_for_path(gradTp,gradTs);
     }
     else

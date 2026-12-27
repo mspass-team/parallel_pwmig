@@ -116,3 +116,151 @@ The background transition retains 586, including 79 and 33 respectively.
 The missing strict scores stay blank. Coverage improves with the
 transition, but neither calculation consistently improves direction
 agreement. The traced operator remains optional.
+
+### Differential Ps phase weighting
+
+With receiver-timed migration, pass `ps_phase_gradient=True` to
+`migrate_event` or set the same key on the native migration control
+with `use_grt_weights=True` and `stack_only=False`. This selects
+the differential-phase GRT factor `|pP - pS|³ / (8π²)`, with both
+slowness vectors defined in the upgoing direction. The angular
+quadrature, sample lag and deposition grid remain the same for a
+given ray geometry. The option applies to ordinary receiver-timed
+and externally traced paths.
+
+### Parallel transport of S polarization
+
+Use `transport_s_polarization=True` with `traced_geometry` to rotate
+the receiver east, north and up basis along the traced outgoing S
+directions before projecting into the local transverse, SV and
+longitudinal scattering basis. Each step uses the minimum rotation
+between successive supported tangents. Unsupported nodes contribute
+zero. Across an internal gap the transport uses the shortest rotation
+between the available endpoints, which can miss torsion inside the gap.
+The default retains the local meridian rotation. This ray approximation assumes isotropic propagation
+and does not model mode coupling, elastic spreading or scattering by
+unresolved structures. The lag, angular/GRT weights and support mask
+use the same traced field in both modes.
+
+## Which part of propagation changes the image?
+
+The [plane-wave formulation](https://doi.org/10.1029/2001JB000216)
+uses travel-time gradients with respect to the scattering point.
+For `T_P(x) + T_S(x → r) − T_P(r)`, the derivative of the receiver leg
+points opposite to propagation from the conversion point to the
+receiver. With the two stored **upgoing** slownesses, the sum of the
+travel-time gradients is therefore `pP − pS`. The older magnitude
+calculation added both upgoing vectors. The ordinary angular stencil
+already uses receiver-to-depth S tangents and needs no sign reversal.
+This change corrects the gradient convention without introducing
+geometrical spreading or a multipath approximation.
+
+### Known-gradient and polarization controls
+
+In an analytic three-dimensional model with affine speeds and nonzero
+residual slowness, Cartesian finite differences of the Ps lag agreed with
+the differential gradient within 5.2 × 10⁻¹⁰ s/km. Changing the
+magnitude weight alone preserved polarity, sample time and solid angle.
+The ratio of the two magnitude factors was 22.27 at the shallower test
+point and 8.75 at the deeper point. The distinction cannot be absorbed
+into a constant scale.
+
+On the same nonmeridional paths, the original local rotations projected
+0.154 and −0.200 of the two signed unit pulses onto the transverse
+component. Parallel transport reduced absolute leakage below
+4.4 × 10⁻¹³ and preserved signed radial amplitudes within 0.10%.
+Four DGRtm flat/rough layouts retained the same 5 km median absolute
+flat-model error. The changes in relief RMSE were at most 0.016 km.
+Across nine measured layouts spanning the available sectors
+(4,788 beams), median transverse/radial RMS changed from 0.343 to 0.281
+at d410 and 0.404 to 0.311 at d660. These are projection diagnostics.
+Real transverse energy can also be physical.
+
+### Geometry and amplitude weighting on a common aperture
+
+The 48 direction-test layouts use 41,688 beams in eight regions. All
+conventional controls reproduce the archived radial numerators, angular
+illumination and GRT fields exactly. The no-GRT control retains angular
+quadrature. The [regional data](usarray_migration/traced-grt-effects.csv)
+separate geometry changes at fixed weight from weight changes at fixed
+geometry. The table gives median differences from conventional GRT
+with identical feathered US-SL-2014 rays.
+
+| Weight change | Depth | Contrast (dB) | Direction cosine | Lateral margin | Width (km) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Differential | d410 | +0.065 | −0.002 | +0.003 | +0.066 |
+| Unit | d410 | +0.196 | +0.007 | +0.009 | −0.312 |
+| Differential | d660 | +0.363 | −0.001 | +0.016 | −1.334 |
+| Unit | d660 | +0.357 | −0.002 | −0.007 | +0.314 |
+
+The d410 width statistic has seven eligible regions, the remaining
+columns have eight. Both alternatives raise d660 contrast by a similar
+amount. At fixed differential weight, switching from layered tracing
+to the 3-D model with the background transition changes d660 contrast
+by +0.017 dB and directional cosine by −0.006. With strict coverage the
+changes are −0.230 dB and −0.023 in six regions. No single choice
+consistently improves recovery of lateral structure.
+
+![Great Lakes signed radial depth sections and crossing profiles](usarray_migration/great-lakes-grt.png)
+
+**Great Lakes receiver functions, traced geometry and GRT weights.** Native east–west sections about 42.14° N, 88.28° W compare layered and feathered US-SL-2014 ray tracing with conventional generalized Radon transform (GRT) weights, followed by differential Ps phase-gradient weights and unit weights on the same US-SL-2014 tracing. All four arms use the identical default 20 Hz group-sparse RFs and 5,895 frozen beams across six registered layouts. Solid-angle weighting remains active in all arms. The full stack gives equal weight to illuminated sectors after within-sector migration normalization. The view retains the supported cut and one gray native grid column on each side. Gray cells fall outside common directional support, which requires three event families and two azimuth sectors in each fold throughout the ±85 km window. Eight native grid columns meet that requirement along the plotted cut at each horizon. The regional footprints have 94 eligible d410 columns and 86 eligible d660 columns.
+
+Red and blue denote positive and negative radial amplitude. The first two arms share a common numerical color and profile scale. The differential and unit-weight arms use the separate factors shown below their respective panels. The horizontal rules mark nominal interface depths. The dotted vertical rule identifies the co-located profiles at the native node nearest the midpoint of the supported interval common to both depths. No phase alignment or peak registration was applied, and the true interfaces are unknown.
+
+[Signed profile and section samples](usarray_migration/great-lakes-grt.csv)
+
+### Independent check on the direct P datum
+
+The 20 Hz inputs are referenced to individual catalog P picks.
+Recover differential P arrival times by adding the signed L correlation
+lag to the original pick epoch, subtracting the IASP91 arrival, then
+removing the event mean. The template excludes the target receiver.
+Use a 0.08–0.5 Hz measurement and a 0.12–0.8 Hz consistency check.
+The prediction integrates the first-order P slowness perturbation from
+a common lower boundary. The example uses a 660 km boundary and 3,276
+paired station observations in 48 layouts. Layouts share earthquakes.
+
+![Different time datums for direct P residuals](usarray_migration/independent-p.png)
+
+Using the restored clock, the median layout RMS changed from 0.381 s
+to 0.287 s, with improvement on 40 of 48 layouts. Reversing the
+prediction gives 0.600 s. Applying the same correction to the residual
+about the pick alone would increase RMS from 0.230 to 0.361 s.
+The [layout measurements](usarray_migration/independent-p.csv)
+use identical stations within each comparison. These results support
+relative P timing in this cohort. They do not validate the S leg.
+
+For a P-relative RF, preserve the receiver reference. In particular,
+if ray tracing uses the 1-D surface P field, the missing boundary
+term is the difference between the surface phase perturbation associated
+with the incident ray through the conversion point and that at the
+central receiver. Adding a single absolute pick residual to the whole
+RF would double count timing already absorbed by the pick. A four-layout
+phase-only check in the Great Lakes and Northern Rockies gave a
+0.279–0.347 s RMS change at d660. Opposing-direction raw cosine rose
+slightly in both pairs, while lateral cosine moved in opposite directions.
+This check held ray tangents and angular weights fixed.
+
+### Fixed-path check on the complete field set
+
+A separate experiment uses ordinary receiver-timed rays throughout.
+It holds the 20 Hz group-sparse RFs, sample times, angular quadrature,
+polarities, masks and 189,907 beams fixed on all 257 regional layouts.
+S polarization transport is off. All conventional results reproduce
+the archived signed fields and illumination exactly. The
+[paired changes](usarray_migration/ordinary-grt-effects.csv) use
+all eight regions with equal sector weights on direction-matched columns.
+
+| Weight change | Depth | Contrast (dB) | Direction cosine | Lateral margin | Width (km) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Differential | d410 | +0.075 | −0.006 | −0.012 | −0.038 |
+| Unit | d410 | +0.033 | +0.001 | −0.003 | +0.340 |
+| Differential | d660 | +0.193 | −0.033 | −0.024 | −0.132 |
+| Unit | d660 | +0.326 | −0.028 | −0.005 | +1.087 |
+
+Differential weighting raises d660 contrast in seven regions. The
+lateral margin falls in seven. For both weight changes at both depths,
+the median paired peak shift and median change in absolute distance
+to the nominal depth are zero on the 5 km grid. Actual interface depths
+remain unknown. Keep the clock, geometry, transport and magnitude weight
+as separate controls when interpreting the sections above.

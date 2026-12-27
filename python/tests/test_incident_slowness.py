@@ -583,7 +583,35 @@ def test_traced_component_preserves_vertical_migration_and_masks_node():
     masked = migrate_component_traced(ensemble, *args, traced_field())
     np.testing.assert_array_equal(extract_data_array(masked)[2, 2, peak], 0.)
 
+    cfg["transport_s_polarization"] = True
+    transported = np.asarray(extract_data_array(
+        migrate_component_traced(ensemble, *args, traced_field())
+    ))
+    np.testing.assert_array_equal(transported[2, 2, peak], 0.)
+    np.testing.assert_allclose(
+        np.linalg.norm(transported[..., :3], axis=-1),
+        np.linalg.norm(np.asarray(extract_data_array(masked))[..., :3], axis=-1),
+        rtol=1e-12,
+        atol=1e-14,
+    )
+    with pytest.raises(MsPASSError, match="requires a traced S path"):
+        migrate_component(ensemble, *args)
+    cfg["transport_s_polarization"] = False
+
+    cfg["ps_phase_gradient"] = True
+    grt_off = migrate_component_traced(ensemble, *args, traced_field())
+    np.testing.assert_array_equal(extract_data_array(grt_off), extract_data_array(masked))
+    cfg["stack_only"] = False
+    corrected = migrate_component_traced(ensemble, *args, traced_field())
+    np.testing.assert_array_equal(extract_data_array(corrected)[2, 2, peak], 0.)
     support[:] = True
+    corrected = migrate_component_traced(ensemble, *args, traced_field())
+    analytic_weight = (1.0 / 4.5 - 1.0 / 8.0) ** 3 / (8.0 * np.pi**2)
+    assert extract_data_array(corrected)[2, 2, peak, 4] == pytest.approx(analytic_weight)
+    ordinary = migrate_component(ensemble, *args)
+    assert extract_data_array(ordinary)[2, 2, peak, 4] == pytest.approx(analytic_weight)
+    cfg["ps_phase_gradient"] = False
+    cfg["stack_only"] = True
     response = [-0.25, -1.0, 0.25]
     kernel = RayKernel(response, beam.dt)
     explicit = _native_migrate_component(

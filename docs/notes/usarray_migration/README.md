@@ -148,3 +148,12 @@ of 0.064–0.120 Hz. Its pulse calibration is specific to its measurement.
 
 See [measurement and whitening](../ray_kernel.md) and
 [migration on traced rays](../traced_rays.md) for the separate controls.
+
+## Separate propagation checks
+
+[Signed Great Lakes sections](great-lakes-grt.png) and
+[paired GRT measurements on the full aperture](ordinary-grt-effects.csv)
+separate angular quadrature from the amplitude factor. The
+[validation note](../traced_rays.md#which-part-of-propagation-changes-the-image)
+includes the direct-P clock audit, synthetic polarization test, matched
+three-dimensional paths and the full fixed-path control.

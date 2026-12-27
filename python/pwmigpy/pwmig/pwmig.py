@@ -1159,6 +1159,8 @@ def migrate_event(
     receiver_timing=False,
     ray_kernel=None,
     traced_geometry=None,
+    ps_phase_gradient=False,
+    transport_s_polarization=False,
 ):
     """
     Top level map function for pwmig.   pwmig is a "prestack" method
@@ -1184,6 +1186,11 @@ def migrate_event(
       and physical deposition points. Explicit and stored ray kernels may
       shape the response around a traced lag when every delay knot is zero.
       Each Dask task receives its own field.
+    :param transport_s_polarization: Parallel transport the receiver
+      polarization basis along a traced S path. Requires traced_geometry.
+    :param ps_phase_gradient: Use the differential Ps phase gradient
+      for the GRT magnitude factor with receiver_timing=True. This option
+      leaves ordinary sampling, angular weights and GRT-off output unchanged.
     :param receiver_timing: If True, anchor incident rays at the padded
       receiver surface with IASP91 P/Pdiff times instead of applying the
       bottom plane-wave shift. Requires a 1-D model consistent with IASP91
@@ -1447,6 +1454,14 @@ def migrate_event(
     # this control metadata container around.  The dark side is if any
     # new parameters are added changes are required in this function
     control = _build_control_metadata(pf)
+    if transport_s_polarization:
+        if traced_geometry is None:
+            raise ValueError("transport_s_polarization requires traced_geometry")
+        control["transport_s_polarization"] = True
+    if ps_phase_gradient:
+        if not receiver_timing and control["use_grt_weights"] and not control["stack_only"]:
+            raise ValueError("ps_phase_gradient requires receiver_timing=True")
+        control["ps_phase_gradient"] = True
     if verbose:
         print("Successfully built internal control structure from pf input")
 
