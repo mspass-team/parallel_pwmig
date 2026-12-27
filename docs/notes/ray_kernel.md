@@ -127,3 +127,57 @@ points require additional propagation information.
 
 The [two-solver reference sections](rf_relief/README.md) document the
 underlying geometry and the point-sampling control.
+
+## Signed response on the same beams
+
+The previous [geometry check](rf_relief/README.md) varies geometry
+and support. Here the geometry is fixed. Each of two elastic solvers
+supplies flat and undulating models with north and south incidence.
+Three imaging operators applied to these eight inputs give 24 native
+volumes. The point-sampling fields reproduce the earlier corrected
+volumes sample for sample. None of the three operators receives a
+target depth, a local interface displacement or the shape of the
+undulations.
+
+![East–west sections and paired depth profiles](rf_relief/kernel_ew.png)
+
+![North–south sections and paired depth profiles](rf_relief/kernel_ns.png)
+
+The solid red and dashed blue traces are the undulating and flat
+models at the same grid point. Each column has one amplitude scale
+across both cuts. The prescribed surface is shown only for evaluation.
+The three columns use the following measurements.
+
+1. Point sampling uses the receiver-timed differential lag.
+2. The Ricker control uses a 0.125 Hz pulse scaled to the zero-lag
+   amplitude of the predicted primary response at each depth.
+3. The elastic primary response uses the actual measurement band
+   0.064–0.120 Hz, the prescribed 0.09 Hz source power and the 1%
+   RF stabilization level. Both finite-duration kernels include
+   the local conversion coefficient, overlying primary transmission
+   and receiver projection. Both extend 16 s on each side of zero
+   on a 0.05 s beam clock. There is no extra time correction.
+
+We added the two radial numerators and illumination fields separately.
+The common aperture requires both directions in all configurations
+over the complete ±100 km depth window. It includes 83 columns at each
+horizon. The geometry experiment uses a different intersection because
+it also includes the original ray paths. In all 24 volumes paired by
+direction, interpolation to the prescribed surface gives a positive
+radial amplitude at every common node.
+
+| Undulating model | Positive largest-magnitude peak, point / Ricker / elastic | Depth RMSE of largest positive sample, km, point / Ricker / elastic |
+|---|---:|---:|
+| DGRtm d410 | 50 / 61 / 66 | 10.36 / 10.31 / 10.02 |
+| SPECFEM3D d410 | 19 / 41 / 55 | 9.50 / 8.93 / 9.91 |
+| DGRtm d660 | 83 / 83 / 83 | 4.65 / 6.14 / 6.83 |
+| SPECFEM3D d660 | 83 / 83 / 83 | 7.25 / 8.25 / 8.07 |
+
+Peak searches use native samples within 55 km of the nominal depth.
+The elastic response reduces the number of d410 profiles dominated
+by a negative side lobe. The positive peak often remains at a similar
+depth, and the point sample locates the d660 peak more accurately in
+this experiment. These results support keeping the response optional.
+The [measurements](rf_relief/kernel_scores.csv) include both peak
+criteria, the flat controls and the power ratio between ±25 km of the
+known surface and the two 45–85 km flanks.
