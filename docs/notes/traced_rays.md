@@ -264,3 +264,20 @@ the median paired peak shift and median change in absolute distance
 to the nominal depth are zero on the 5 km grid. Actual interface depths
 remain unknown. Keep the clock, geometry, transport and magnitude weight
 as separate controls when interpreting the sections above.
+
+### Measured direct-P phase
+
+The optional `phase_screen` helpers prepare traced P boundaries from a
+screen fitted to measured direct-P residuals. Fit the station residuals
+on `surface_xy_km` coordinates and use the same reference center at
+incident ray labels and receiver positions. Positive residuals indicate
+late arrivals. `apply_direct_p_screen` adds these residuals to the
+receiver phase and projects their horizontal derivatives into launch
+slowness. `trace_incident_phase` returns the upgoing P phase and
+gradient for interpolation at conversion points. Use the same corrected
+clock at the receiver when constructing total Ps lags. A common phase
+constant cancels. Keep the S beam clocks and residual slowness labels
+fixed. Exclude points outside screen or velocity support. The
+[measurement and interpolation example](incident_phase.md) shows how
+to fit the residual field, apply it to the P lattice and construct
+the geometry for native traced migration.
