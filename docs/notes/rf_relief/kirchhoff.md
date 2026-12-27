@@ -284,6 +284,96 @@ positive-pick subsets can differ. These exploratory tests do not
 establish absolute field depths or an increase in lateral resolution.
 All new choices are opt-in.
 
+## First-order 3-D differential timing
+
+Use `spherical_ps_delay` to evaluate a three-dimensional log-speed
+perturbation on a layered spherical background. Let b be the specified
+incident-wave datum, x the specular conversion point for one
+receiver and depth, and r the receiver. The incoming phase perturbation
+is set to zero at b. The P-relative correction in seconds is
+
+    δτ = δTP(b → x) − δTP(b → r) + δTS(x → r)
+    δT = −∫ δln(V) dt.
+
+The two P integrals start at different positions on the datum. The P ray
+through x has the same angular slowness as the direct P, with an angular
+offset chosen so that it meets the back-propagated S ray at x. A lateral
+anomaly entirely below x can therefore produce a nonzero δτ. For surface slowness p,
+the reference horizontal slowness at radius ρ is p R / ρ. Midpoint
+quadrature uses the interval velocities supplied by the caller. Include all
+velocity breaks and output depths among the edges. Use physical depths
+and the local surface slowness here, including when a flattened background
+and chart-projected slowness were used to construct the original tile.
+
+```python
+from pwmigpy.pwmig.ps_timing import spherical_ps_delay
+
+# delta_log_speed(phase, depth_km, latitude_deg, longitude_deg) returns a
+# finite array of natural log perturbations at the supplied query points.
+delay, valid = spherical_ps_delay(
+    station_lat, station_lon, p_en_station_local, depth_edges_km,
+    midpoint_vp, midpoint_vs, physical_depths, delta_log_speed,
+    radius_km=6378.164,
+)
+
+# lag, gain and response came from layered_ps_response on this same tile.
+# Use valid to exclude turns. Apply the delay exactly once, after the
+# reference aperture has been computed.
+op, data = PsKirchhoff.from_ensemble(
+    ensemble, lag + delay[:, None, None, :], response, component=1,
+    gain=gain * valid[:, None, None, :],
+    observation_ids=receiver_ids, id_key="sta",
+)
+```
+
+The timing arrays have one row per station and one column per target
+depth. A turning branch returns zero delay and a false mask. The example
+uses strict support. To reproduce the field experiment, retain the
+reference gain on those samples and record the fallback count. A missing
+tomographic value requires an explicit model-extension decision.
+The local specular correction applies to the entire aperture for a
+station and depth. It keeps the original radiation, slowness taper and
+spreading. It does not bend off-axis rays in the perturbed medium.
+
+### Independent velocity model
+
+We used the [US-SL-2014 model](https://doi.org/10.1002/2014GL061231)
+([model record](https://doi.org/10.17611/DP/9991778)) with a fixed 800 km
+datum and intervals of at most 4 km. A 100 km cubic taper merges the
+fractional perturbations into IASP91 at the edge of the finite grid.
+Outside the grid the perturbation is zero. There were 97 receiver
+appearances with a turning reference P ray among 15,843 used. These
+retained their original 1-D phase. Halving the step changed delays
+by at most 0.00033 s in three test panels. The independently tabulated
+delays and the public function agreed within 1.3 × 10⁻¹² s across all
+257 layouts, including the same validity masks.
+
+At d660 the [paired timing check](comparison/timing-effects.csv) increased
+median target-to-flank contrast by 0.57 dB and signed direction cosine by
+0.048 when both clocks had to support the complete pulse. Against the
+independent 1-D stack, contrast increased by 0.55 dB, depth-wise demeaned
+cosine increased by 0.074 and paired peak-depth disagreement fell by
+0.35 km. D410 showed no consistent improvement.
+
+The table below compares the full single-shaper, compensated sector method
+with 3-D timing against sector-balanced production beams. The 1-D timing
+experiment above and this comparison use the same geographic columns.
+All differences are medians of within-region changes. These comparisons
+are exploratory. The velocity inversion used body-wave times independently of the RF analysis.
+Some stations also supplied data to that inversion.
+The same velocity model is used in both direction folds.
+
+| Horizon | Contrast (dB) | Deep flank (dB) | Width (km) | Raw cosine | Demeaned cosine | Directional depth RMS (km) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| d410 | +1.45 | +0.08 | −3.42 | −0.020 | −0.121 | −1.48 |
+| d660 | +1.68 | −0.50 | −3.60 | +0.056 | +0.112 | −2.95 |
+
+At d660 all eight regions gained contrast and seven reduced paired depth
+disagreement. Against beams with native angular weighting the d660
+contrast change was +1.32 dB, with a raw cosine change of −0.033.
+The observed deep-flank deficit and the d410 direction results limit
+the interpretation. No automatic change to existing workflows is made.
+
 ## Independent controls
 
 On a 610.23 km horizontal weak boundary in a uniform medium with
