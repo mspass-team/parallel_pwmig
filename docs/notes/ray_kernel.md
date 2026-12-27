@@ -104,6 +104,68 @@ band. A beam with saved `pwmig_ray_kernel` metadata still uses it when
 the driver argument is omitted. Use an explicit unit kernel to override
 it. Keep one physical sampling interval throughout each kernel table.
 
+## Calibrated response and optional stationary noise precision
+
+Construct a signed response from two RF predictions using the same
+waveform processing, receiver projection, and lag clock. Apply equal
+physical perturbations in opposite directions about a fixed model. Take
+both odd-length windows about the model-predicted arrival on the beam
+sample grid. A positive perturbation defines the positive model sign. For
+example, the perturbation can be a displacement in metres or a
+dimensionless change in log shear speed. The centered difference keeps
+those units and the measured polarity.
+
+```python
+from pwmigpy.pwmig.sensitivity import RayKernel, RayNoiseWhitening
+
+precision = RayNoiseWhitening.from_pre_p(
+    independent_pre_p_rf, dt=beam.dt, half_width=160,
+    reliable_band_hz=(0.064, 0.120),
+)
+kernel = RayKernel.from_injections(
+    plus_rf, minus_rf, perturbation=0.02, dt=beam.dt,
+    depths_km=depth_knots_km, delay_s=delta_ps_s, whitening=precision,
+)
+```
+
+Here each predicted array has one row per depth knot, and the symmetric
+perturbation is ±0.02 in log shear speed. Use a single row represented
+as a one-dimensional array to share the response over all depths.
+The example's band belongs to a specific measurement. For pre-P
+samples, use independently acquired RF noise in the same amplitude
+units, sampling interval, conditioning band, and beam convention as the
+data. The estimator averages the demeaned windows' periodograms.
+When supplied, `reliable_band_hz` constrains the fit to frequencies
+carrying the measurement and bounds the extension outside that range.
+Smoothing follows the measured record resolution and the finite FIR is
+tapered. The example has an 8 s filter half-width at 0.05 s sampling.
+Account for the time support when choosing it.
+
+The finite symmetric filter `W` defines the precision metric
+`C⁻¹ = WᵀW`. The native numerator correlates `WK` with `Wd`, and its
+energy term is `||WK||²`. Migration does not whiten the beam a second
+time. The driver filters a copy of the beam, erodes each recorded support
+interval by the filter half-width, and applies the full convolved
+response. All nonzero taps of that effective response still need valid
+interpolation brackets. In raw-data terms the required span can grow by
+twice the filter half-width on each side. No recorded values are supplied
+across gaps or past the recording endpoints. For a unit white-noise
+control use `RayNoiseWhitening([1.0], beam.dt)`. Omitting `whitening`
+uses the original signed operator.
+
+This model approximates local, stationary temporal noise on the beam.
+It does not account for covariance across stations, across beams, or
+between different scatterers. A full three-dimensional sensitivity kernel
+requires three-dimensional propagation and an appropriate RF measurement. In the
+independent synthetic check, an unconstrained inverse spectrum amplified
+frequencies outside the reliable band and degraded relief recovery.
+The restricted fit preserved the expected pulse spectrum. Location errors
+were similar to those obtained without whitening.
+
+For an independent change of path coordinates and slownesses, see
+[traced rays](traced_rays.md). See the [matched field measurements](usarray_migration/README.md#measuring-the-rf-response-and-noise)
+for the separate effects of the pulse and the precision estimate.
+
 ## Local elastic sensitivity
 
 The helper gives the derivative of transmitted SV displacement with

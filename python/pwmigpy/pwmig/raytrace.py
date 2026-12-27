@@ -1,0 +1,271 @@
+"""Trace receiver-launched isotropic rays in Cartesian km at fixed depths."""
+
+from dataclasses import dataclass
+
+import numpy as np
+
+
+@dataclass(frozen=True)
+class Rays:
+    xyz: np.ndarray
+    tangent: np.ndarray
+    travel: np.ndarray
+    valid: np.ndarray
+
+
+def unit(vector):
+    vector = np.asarray(vector, dtype=float)
+    finite = np.isfinite(vector).all(axis=-1, keepdims=True)
+    safe = np.where(finite, vector, 0.0)
+    scale = abs(safe).max(axis=-1, keepdims=True)
+    scaled = np.divide(safe, scale, out=np.zeros_like(safe), where=scale > 0)
+    norm = np.linalg.norm(scaled, axis=-1, keepdims=True)
+    return np.divide(scaled, norm, out=np.full_like(safe, np.nan), where=norm > 0)
+
+
+def radial_normal(xyz):
+    return -unit(xyz)
+
+
+def cartesian_normal(xyz):
+    return np.broadcast_to(np.array([0.0, 0.0, 1.0]), xyz.shape)
+
+
+def _evaluate_model(model, xyz):
+    speed, gradient, support = model(xyz)
+    speed = np.asarray(speed, dtype=float)
+    gradient = np.asarray(gradient, dtype=float)
+    support = np.asarray(support)
+    if speed.shape != xyz.shape[:-1] or gradient.shape != xyz.shape:
+        raise ValueError("Model must return one speed and Cartesian gradient per point")
+    if support.shape != speed.shape or support.dtype != np.dtype(bool):
+        raise ValueError("Model support must be one Boolean value per point")
+    live = support & (speed > 0) & np.isfinite(speed)
+    live &= np.isfinite(gradient).all(axis=-1)
+    return speed, gradient, live
+
+
+def trace_depth(model, starts, tangents, depths, *, inward=radial_normal, step=2.5):
+    """RK4 ray characteristics, parameterized by increasing physical depth.
+
+    model(xyz) returns speed, Cartesian gradient of speed and a support mask.
+    Start and tangent arrays are shape (ray,3). Any ray that exits support or
+    turns is invalid until the end; an invalid ray is never extrapolated.
+    """
+    xyz = np.asarray(starts, dtype=float)
+    direction = np.asarray(tangents, dtype=float)
+    z = np.asarray(depths, dtype=float)
+    if (
+        xyz.ndim != 2
+        or xyz.shape[-1] != 3
+        or direction.shape != xyz.shape
+        or z.ndim != 1
+        or len(z) == 0
+        or z[0] < 0.0
+        or not np.all(np.diff(z) > 0.0)
+        or not np.isfinite(z).all()
+        or not np.isfinite(step)
+        or step <= 0.0
+    ):
+        raise ValueError("Expected finite rays and monotonically increasing depths")
+    x = xyz.copy()
+    t = unit(direction)
+    time = np.zeros(len(x))
+    poses = np.full((len(x), len(z), 3), np.nan)
+    dirs = np.full_like(poses, np.nan)
+    travel = np.full((len(x), len(z)), np.nan)
+    valid = np.zeros_like(travel, dtype=bool)
+
+    def deriv(q, w):
+        w = unit(w)
+        finite = np.isfinite(q).all(axis=1)
+        speed = np.zeros(len(q))
+        gradient = np.zeros_like(q)
+        inside = np.zeros(len(q), dtype=bool)
+        if finite.any():
+            speed[finite], gradient[finite], inside[finite] = _evaluate_model(
+                model, q[finite]
+            )
+        projection = np.einsum("ij,ij->i", inward(q), w)
+        live = (
+            np.asarray(inside, dtype=bool)
+            & (projection > 1.0e-6)
+            & (speed > 0.0)
+            & np.isfinite(speed)
+            & np.isfinite(gradient).all(axis=1)
+            & np.isfinite(w).all(axis=1)
+        )
+        u = np.where(live[:, None], w, 0.0)
+        c = np.where(live, speed, 1.0) * np.where(live, projection, 1.0)
+        g = np.where(live[:, None], gradient, 0.0)
+        curvature = (u * np.einsum("ij,ij->i", u, g)[:, None] - g) / c[:, None]
+        slope = u / np.where(live, projection, 1.0)[:, None]
+        return slope, curvature, np.where(live, 1.0 / c, 0.0), live
+
+    prev = 0.0
+    alive = np.isfinite(x).all(axis=1) & np.isfinite(t).all(axis=1)
+    for k, target in enumerate(z):
+        delta = float(target - prev)
+        n = max(1, int(np.ceil(delta / step)))
+        h = delta / n
+        for _ in range(n):
+            i = np.flatnonzero(alive)
+            if not len(i):
+                break
+            q, w = x[i], t[i]
+            a, b, c, m = deriv(q, w)
+            d, e, f, n1 = deriv(q + h * a / 2.0, w + h * b / 2.0)
+            g, j, l, n2 = deriv(q + h * d / 2.0, w + h * e / 2.0)
+            r, s, v, n3 = deriv(q + h * g, w + h * j)
+            alive[i] = m & n1 & n2 & n3
+            x[i] = q + h * (a + 2 * d + 2 * g + r) / 6.0
+            t[i] = unit(w + h * (b + 2 * e + 2 * j + s) / 6.0)
+            time[i] += h * (c + 2 * f + 2 * l + v) / 6.0
+        i = np.flatnonzero(alive)
+        poses[i, k] = x[i]
+        dirs[i, k] = t[i]
+        travel[i, k] = time[i]
+        valid[i, k] = True
+        prev = float(target)
+    return Rays(poses, dirs, travel, valid)
+
+
+def surface_basis(lat, lon):
+    """East, north and outward radial basis from geocentric coordinates."""
+    lat, lon = np.broadcast_arrays(lat, lon)
+    lat = np.where(np.isfinite(lat), lat, np.nan)
+    lon = np.where(np.isfinite(lon), lon, np.nan)
+    sinlat, coslat = np.sin(lat), np.cos(lat)
+    sinlon, coslon = np.sin(lon), np.cos(lon)
+    eastern = np.stack((-sinlon, coslon, np.zeros_like(lon)), axis=-1)
+    northern = np.stack((-sinlat * coslon, -sinlat * sinlon, coslat), axis=-1)
+    radial = np.stack((coslat * coslon, coslat * sinlon, sinlat), axis=-1)
+    return eastern, northern, radial
+
+
+def launch(lat, lon, radius, slowness, model):
+    """Launch down (reverse propagation) from the prescribed outgoing p_E,p_N."""
+    east, north, radial = surface_basis(lat, lon)
+    radius = np.asarray(radius, dtype=float)
+    slowness = np.asarray(slowness, dtype=float)
+    if (
+        radial.ndim != 2
+        or radius.shape != radial.shape[:-1]
+        or slowness.shape != (len(radius), 2)
+    ):
+        raise ValueError("Expected one radius and east/north slowness per receiver")
+    positions = (radius > 0) & np.isfinite(radius)
+    positions &= np.isfinite(radial).all(axis=-1) & np.isfinite(slowness).all(axis=-1)
+    start = np.full_like(radial, np.nan)
+    start[positions] = radius[positions, None] * radial[positions]
+    tangent = np.full_like(radial, np.nan)
+    if positions.any():
+        velocity, _, support = _evaluate_model(model, start[positions])
+        rows = np.flatnonzero(positions)[support]
+        horizontal = velocity[support, None] * (
+            slowness[rows, 0, None] * east[rows] + slowness[rows, 1, None] * north[rows]
+        )
+        square = 1.0 - np.einsum("ij,ij->i", horizontal, horizontal)
+        down = square > 1.0e-12
+        tangent[rows[down]] = (
+            -horizontal[down] - np.sqrt(square[down, None]) * radial[rows[down]]
+        )
+    return start, tangent
+
+
+def receiver_bundle(
+    model, lat, lon, radius, slowness, depths, du, *, step=2.5, inward=radial_normal
+):
+    """Center and four finite slowness-cell rays, ordered 0, E−, E+, N−, N+."""
+    du = np.asarray(du, dtype=float)
+    if du.shape != (2,) or not np.isfinite(du).all() or (du <= 0.0).any():
+        raise ValueError("Expected independently known positive angular-cell steps")
+    offsets = np.array(
+        [
+            [0.0, 0.0],
+            [-du[0] / 2, 0.0],
+            [du[0] / 2, 0.0],
+            [0.0, -du[1] / 2],
+            [0.0, du[1] / 2],
+        ]
+    )
+    start, t = launch(
+        np.repeat(lat, 5),
+        np.repeat(lon, 5),
+        np.repeat(radius, 5),
+        (np.asarray(slowness)[:, None, :] + offsets).reshape(-1, 2),
+        model,
+    )
+    rays = trace_depth(model, start, t, depths, step=step, inward=inward)
+    shape = (len(lat), 5, len(depths))
+    return Rays(
+        rays.xyz.reshape(*shape, 3),
+        rays.tangent.reshape(*shape, 3),
+        rays.travel.reshape(shape),
+        rays.valid.reshape(shape),
+    )
+
+
+def angular_weight(incident_slowness, receiver_slowness):
+    """Physical solid-angle Jacobian of the scattering direction stencil.
+
+    incident_slowness is the upgoing P gradient. receiver_slowness is the
+    receiver-to-depth S gradient, with center and four stencil directions.
+    """
+    normal = unit(incident_slowness + receiver_slowness)
+    delta_e = normal[:, 2] - normal[:, 1]
+    delta_n = normal[:, 4] - normal[:, 3]
+    return abs(np.einsum("rki,rki->rk", normal[:, 0], np.cross(delta_e, delta_n)))
+
+
+def pack_traced_geometry(frame, xyz, lag, incident, outgoing, solid_angle, support):
+    """Build the native metadata field for migrate_component_traced.
+
+    All inputs use surface-to-depth order. xyz, incident and outgoing use
+    the given frame's Cartesian axes. Both slowness vectors point in the
+    upgoing propagation direction. Lags use the receiver's direct-P clock,
+    positions are kilometres and slowness is seconds per kilometre.
+    Unsupported nodes need finite geometry and nonzero placeholder
+    slownesses to preserve the structured ray path between supported nodes.
+    """
+    from pwmigpy.ccore.gclgrid import Cartesian_point, GCLvectorfield3d, load_numpy_data
+
+    shape = (frame.n1, frame.n2, frame.n3)
+    xyz, incident, outgoing = (
+        np.asarray(a, dtype=float) for a in (xyz, incident, outgoing)
+    )
+    lag, solid_angle = (np.asarray(a, dtype=float) for a in (lag, solid_angle))
+    support = np.asarray(support)
+    xyz_shape = (*shape, 3)
+    if any(x.shape != xyz_shape for x in (xyz, incident, outgoing)) or any(
+        x.shape != shape for x in (lag, solid_angle, support)
+    ):
+        raise ValueError("Traced samples must be congruent with the native ray frame")
+    if support.dtype != np.dtype(bool):
+        raise TypeError("Traced support must use a Boolean array")
+    if not all(
+        np.isfinite(x).all() for x in (xyz, lag, incident, outgoing, solid_angle)
+    ):
+        raise ValueError("Traced fields require finite values and finite placeholders")
+    if (solid_angle < 0.0).any() or any(
+        np.any(np.linalg.norm(x, axis=-1) == 0.0) for x in (incident, outgoing)
+    ):
+        raise ValueError("Expected nonnegative angular weights and nonzero slownesses")
+    output = GCLvectorfield3d(frame, 9)
+    for i, j, k in np.ndindex(shape):
+        point = Cartesian_point()
+        point.x1, point.x2, point.x3 = map(float, xyz[i, j, k])
+        output.set_coordinates(point, i, j, frame.n3 - 1 - k)
+    output.compute_extents()
+    arrays = np.concatenate(
+        (
+            lag[..., None],
+            incident,
+            outgoing,
+            solid_angle[..., None],
+            support[..., None],
+        ),
+        axis=-1,
+    )
+    load_numpy_data(output, np.ascontiguousarray(arrays[:, :, ::-1, :]))
+    return output

@@ -113,6 +113,14 @@ class ReceiverTimedPGrid {
       pwmig::seispp::VelocityModel_1d& Vp1d,
       pwmig::seispp::VelocityModel_1d& Vs1d, mspass::utility::Metadata& control);
 
+  PWMIGmigrated_seismogram migrate_traced(
+      mspass::seismic::Seismogram& pwdata, pwmig::gclgrid::GCLgrid& parent,
+      pwmig::gclgrid::GCLscalarfield3d& raygrid,
+      pwmig::gclgrid::GCLscalarfield3d& Us3d,
+      pwmig::seispp::VelocityModel_1d& Vp1d,
+      pwmig::seispp::VelocityModel_1d& Vs1d, mspass::utility::Metadata& control,
+      const pwmig::gclgrid::GCLvectorfield3d& traced);
+
   // Serialize a copy, never the mutable field used for migration.
   pwmig::gclgrid::GCLscalarfield3d snapshot() const { return field; }
 
@@ -148,5 +156,20 @@ pwmig::gclgrid::PWMIGfielddata migrate_component(
             pwmig::seispp::VelocityModel_1d& Vp1d,
               pwmig::seispp::VelocityModel_1d& Vs1d,
                 mspass::utility::Metadata& control);
+/*! Forward-migrate on independent physical paths before native GCL deposition.
+
+The nine values on each bottom-up traced grid node are relative Ps lag (s),
+upgoing P and S slowness vectors in the GCL frame (s/km), nonnegative
+solid-angle quadrature weight, and binary support. Geometry and vectors must
+remain finite at unsupported nodes so the path frame stays defined. The
+top of each live S ray must identify its original receiver pseudostation.
+*/
+pwmig::gclgrid::PWMIGfielddata migrate_component_traced(
+    mspass::seismic::ThreeComponentEnsemble& d, pwmig::gclgrid::GCLgrid& parent,
+    ReceiverTimedPGrid& TPgrid, SlownessVectorMatrix& VPsvm,
+    pwmig::gclgrid::GCLscalarfield3d& Us3d,
+    pwmig::seispp::VelocityModel_1d& Vp1d,
+    pwmig::seispp::VelocityModel_1d& Vs1d, mspass::utility::Metadata& control,
+    const pwmig::gclgrid::GCLvectorfield3d& traced);
 } // end namespace
 #endif

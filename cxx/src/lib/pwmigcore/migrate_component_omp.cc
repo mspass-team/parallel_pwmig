@@ -33,7 +33,7 @@ PWMIGfielddata migrate_component_impl(ThreeComponentEnsemble& d,
          GCLscalarfield3d& Us3d,
            VelocityModel_1d& Vp1d,
              VelocityModel_1d& Vs1d,
-               Metadata& control)
+               Metadata& control, const GCLvectorfield3d* traced=nullptr)
 {
 
   int nmembers;
@@ -67,16 +67,29 @@ PWMIGfielddata migrate_component_impl(ThreeComponentEnsemble& d,
   if(VPsvm.rows()!=parent.n1 || VPsvm.columns()!=parent.n2)
     throw MsPASSError("migrate_component: incident slowness grid shape mismatch",
                       ErrorSeverity::Invalid);
-  SlownessVectorMatrix scattered(VPsvm);
-  for(int i=0; i<scattered.rows(); ++i)
-    for(int j=0; j<scattered.columns(); ++j)
-    {
-      auto p=VPsvm(i,j);
-      scattered.set_slowness(SlownessVector(p.ux+residual.first,
-        p.uy+residual.second,p.azimuth()),i,j);
-    }
-  std::unique_ptr<GCLscalarfield3d> raygrid(
-      Build_GCLraygrid(parent,scattered,Vs1d,zmax,VPVSmax*tmax,dt*VPVSmax));
+  std::unique_ptr<GCLscalarfield3d> raygrid;
+  if(traced)
+  {
+    if(traced->nv!=9 || !traced->val || traced->n1!=parent.n1 ||
+       traced->n2!=parent.n2 || traced->n3<2 || !(parent==*traced))
+      throw MsPASSError("migrate_component_traced: invalid traced receiver grid",
+                        ErrorSeverity::Invalid);
+    raygrid=std::make_unique<GCLscalarfield3d>(
+        static_cast<const GCLgrid3d&>(*traced));
+    raygrid->compute_extents();
+  }
+  else
+  {
+    SlownessVectorMatrix scattered(VPsvm);
+    for(int i=0; i<scattered.rows(); ++i)
+      for(int j=0; j<scattered.columns(); ++j)
+      {
+        auto p=VPsvm(i,j);
+        scattered.set_slowness(SlownessVector(p.ux+residual.first,
+          p.uy+residual.second,p.azimuth()),i,j);
+      }
+    raygrid.reset(Build_GCLraygrid(parent,scattered,Vs1d,zmax,VPVSmax*tmax,dt*VPVSmax));
+  }
   PWMIGfielddata pwdgrid(*raygrid);
   //omp_set_num_threads(8);
   //#pragma omp parallel for
@@ -97,8 +110,12 @@ PWMIGfielddata migrate_component_impl(ThreeComponentEnsemble& d,
     }
     PWMIGmigrated_seismogram dout;
     if constexpr (std::is_same_v<Incident, ReceiverTimedPGrid>) {
-      dout = TPgrid.migrate(beam, parent, *raygrid, Us3d,
-                            Vp1d, Vs1d, control);
+      if(traced)
+        dout = TPgrid.migrate_traced(beam, parent, *raygrid, Us3d,
+                                    Vp1d, Vs1d, control, *traced);
+      else
+        dout = TPgrid.migrate(beam, parent, *raygrid, Us3d,
+                              Vp1d, Vs1d, control);
     } else {
       dout = migrate_one_seismogram(beam, parent, *raygrid, TPgrid,
                                      Us3d, Vp1d, Vs1d, control);
@@ -128,5 +145,14 @@ PWMIGfielddata migrate_component(ThreeComponentEnsemble& d,
                Metadata& control)
 {
   return migrate_component_impl(d, parent, TPgrid, VPsvm, Us3d, Vp1d, Vs1d, control);
+}
+PWMIGfielddata migrate_component_traced(
+    ThreeComponentEnsemble& d, GCLgrid& parent, ReceiverTimedPGrid& TPgrid,
+    SlownessVectorMatrix& VPsvm, GCLscalarfield3d& Us3d,
+    VelocityModel_1d& Vp1d, VelocityModel_1d& Vs1d, Metadata& control,
+    const GCLvectorfield3d& traced)
+{
+  return migrate_component_impl(d,parent,TPgrid,VPsvm,Us3d,Vp1d,Vs1d,
+                                control,&traced);
 }
 }  //end namespace

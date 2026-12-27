@@ -370,6 +370,13 @@ m.def("migrate_component",static_cast<pwmig::gclgrid::PWMIGfielddata (*)
   py::arg("Vs1d"),
   py::arg("control")
 );
+m.def("migrate_component_traced",&pwmig::pwmigcore::migrate_component_traced,
+  "Migrate on an independently traced, receiver-anchored physical ray grid.",
+  py::call_guard<py::gil_scoped_release>(),
+  py::arg("pwensemble"),py::arg("parent"),py::arg("TPgrid"),py::arg("VPsvm"),
+  py::arg("Us3d"),py::arg("Vp1d"),py::arg("Vs1d"),py::arg("control"),
+  py::arg("traced"));
+
 
 }
 }  // end namespace pwmigpy

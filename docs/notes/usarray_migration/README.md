@@ -95,3 +95,56 @@ The width alone therefore gives insufficient evidence for improved
 spatial resolution. The corrected point sample remains the reference.
 The [synthetic comparison](../ray_kernel.md#signed-response-on-the-same-beams)
 uses known depths to test timing and polarity independently.
+
+## Measuring the RF response and noise
+
+This branch starts with the third column's differential times and
+the fourth column's common 0.125 Hz pulse. It replaces that pulse
+without applying the elastic angle factor. Eight records per event
+were chosen by a hash of their identifiers. Keep the observed L.
+Replace the two transverse-to-L channels in the inversion window with
+pre-P noise from the same station. Inject ±0.02 times the tapered L
+into SV at 25, 55 and 85 s and process each sign through the fixed
+20 Hz group-sparse solver. Divide the difference by 0.04. Repeat the
+middle measurement at half amplitude. The event median uses all eight
+finite responses, including budget-limited solves. Of 1,144 records,
+1,129 converged on every calibration trial.
+
+The normalized pulse shape is shared within an event and the gain is
+interpolated in lag. The median fraction of discarded response energy
+is 0.29%. Unperturbed receiver functions of the pre-P background
+estimate noise color. This proxy excludes the target SV coda but shares
+samples with the solver's noise estimate. It omits station and beam
+correlations. Restrict the precision fit to the central 99% of the ideal
+output pulse power, approximately 0.039–0.256 Hz. This restriction acts
+after deconvolution. The whitening filter extends 1 s each way. Both
+the pulse and the beam receive the same filter. The final step scales
+both numerator and illumination by inverse event noise variance.
+
+All 257 panels retain the same reference support. Values below are
+[median paired changes across eight regions](measurement-effects.csv).
+The CSV uses `kernel`, `response`, `bounded` and `bounded_precision`
+for the four successive operators.
+
+| Added term | Depth | Contrast (dB) | Raw cosine | Lateral margin | Width (km) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Measured pulse | d410 | −0.057 | −0.007 | −0.002 | +0.103 |
+| Measured pulse | d660 | +0.053 | −0.042 | −0.020 | +0.151 |
+| Bounded whitening | d410 | +0.010 | −0.003 | −0.033 | −0.062 |
+| Bounded whitening | d660 | +0.046 | +0.009 | +0.020 | −0.152 |
+| Event noise level | d410 | −0.085 | −0.049 | −0.017 | −0.121 |
+| Event noise level | d660 | +0.063 | −0.034 | −0.038 | −0.220 |
+
+These small contrast changes do not establish better structural
+recovery. In a separate DGRtm experiment, the north incidence supplied
+a reference RF pulse. South and oblique incidence supplied the images.
+The flat and undulating models share noise within each direction.
+The noise used for precision estimation comes from independent events.
+Across 83 common columns, the RMS errors of the rough-minus-flat
+depth change for point sampling, calibrated projection and bounded
+whitening were 6.40, 6.27 and 6.34 km at d410, and 1.95, 3.43 and
+3.46 km at d660. That experiment uses the synthetic measurement band
+of 0.064–0.120 Hz. Its pulse calibration is specific to its measurement.
+
+See [measurement and whitening](../ray_kernel.md) and
+[migration on traced rays](../traced_rays.md) for the separate controls.

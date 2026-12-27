@@ -514,3 +514,92 @@ def test_solid_angle_is_stable_at_datum_to_roundoff():
     assert np.any(weights[0] > 0.0)
     np.testing.assert_allclose(weights[1], weights[0], atol=1e-12, rtol=1e-9)
     np.testing.assert_allclose(weights[2], weights[0], atol=1e-12, rtol=1e-9)
+
+
+def test_traced_component_preserves_vertical_migration_and_masks_node():
+    from mspasspy.ccore.seismic import SeismogramEnsemble
+    from mspasspy.ccore.utility import MsPASSError
+    from pwmigpy.ccore.gclgrid import extract_data_array
+    from pwmigpy.ccore.pwmigcore import (
+        ReceiverTimedPGrid,
+        migrate_component,
+        migrate_component_traced,
+    )
+    from pwmigpy.pwmig.pwmig import _native_migrate_component
+    from pwmigpy.pwmig.raytrace import pack_traced_geometry
+    from pwmigpy.pwmig.sensitivity import RayKernel
+
+    shape = (5, 5)
+    parent = grid(shape)
+    vectors = np.zeros((*shape, 2))
+    slow = slowness_matrix(vectors)
+    vp, vs = (model(np.full(5, speed)) for speed in (8., 4.5))
+    pgrid = incident_grid(parent, 4, vp, vectors, max_depth=810.)
+    timed = ReceiverTimedPGrid(pgrid, np.zeros((pgrid.n1, pgrid.n2)))
+    rays = Build_GCLraygrid(parent, slow, vs, 700., 240., .45)
+    cfg = geometry_for_ray(.045, 0.)[-1]
+    cfg["maximum_depth"] = 700.
+    cfg["maximum_time_lag"] = 120.
+    cfg["data_sample_interval"] = .225
+    cfg["stack_only"] = True
+    lag_clock = -2. + .05 * np.arange(2501)
+    beam = seismogram(1., 0., np.exp(-.5 * ((lag_clock - 45.) / 1.6) ** 2))
+    for key in ("ux", "uy", "ux0", "uy0"):
+        beam[key] = 0.
+    ensemble = SeismogramEnsemble(1)
+    ensemble.member.append(beam)
+    ensemble.set_live()
+    args = (parent, timed, slow, GCLscalarfield3d(), vp, vs, cfg)
+
+    xyz = np.empty((*shape, rays.n3, 3))
+    depth = np.empty(xyz.shape[:-1])
+    for i, j, k in np.ndindex(depth.shape):
+        idx = (i, j, rays.n3 - 1 - k)
+        point = rays.geo_coordinates(*idx)
+        pos = rays.gtoc(point.lat, point.lon, point.r)
+        xyz[i, j, k] = (pos.x1, pos.x2, pos.x3)
+        depth[i, j, k] = rays.depth(*idx)
+    up = xyz[:, :, :1] - xyz[:, :, -1:]
+    up /= np.linalg.norm(up, axis=-1, keepdims=True)
+    up = np.broadcast_to(up, xyz.shape)
+    lag = depth * (1. / 4.5 - 1. / 8.)
+    support = np.ones_like(lag, dtype=bool)
+
+    def traced_field():
+        return pack_traced_geometry(
+            rays, xyz, lag, up / 8., up / 4.5, np.ones_like(lag), support
+        )
+
+    reference = migrate_component(ensemble, *args)
+    actual = migrate_component_traced(ensemble, *args, traced_field())
+    assert actual.elog.size() == reference.elog.size() == 0
+    data = np.asarray(extract_data_array(actual))
+    np.testing.assert_allclose(data, extract_data_array(reference), atol=2e-9, rtol=0)
+    amplitude = np.linalg.norm(data[2, 2, :, :3], axis=-1)
+    peak = int(np.argmax(amplitude))
+    assert amplitude[peak] > 0.
+
+    support[2, 2, rays.n3 - 1 - peak] = False
+    masked = migrate_component_traced(ensemble, *args, traced_field())
+    np.testing.assert_array_equal(extract_data_array(masked)[2, 2, peak], 0.)
+
+    support[:] = True
+    response = [-0.25, -1.0, 0.25]
+    kernel = RayKernel(response, beam.dt)
+    explicit = _native_migrate_component(
+        ensemble, *args, ray_kernel=kernel, traced_geometry=traced_field()
+    )
+    assert not ensemble.member[0].is_defined("pwmig_ray_kernel")
+    kernel.attach(ensemble.member[0])
+    standard = migrate_component(ensemble, *args)
+    standard_data = np.asarray(extract_data_array(standard))
+    assert np.vdot(data[2, 2, :, :3], standard_data[2, 2, :, :3]) < 0
+    np.testing.assert_allclose(
+        extract_data_array(explicit), standard_data, atol=2e-9, rtol=0
+    )
+
+    RayKernel(response, beam.dt, depths_km=[0, 700], delay_s=[0., -.05]).attach(
+        ensemble.member[0]
+    )
+    with pytest.raises(MsPASSError, match="require zero ray kernel delay"):
+        migrate_component_traced(ensemble, *args, traced_field())

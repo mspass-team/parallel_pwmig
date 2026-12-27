@@ -5,6 +5,7 @@ import pickle
 import fcntl
 import os
 import copy
+from collections.abc import Mapping
 from contextlib import closing
 from itertools import islice
 from uuid import uuid4
@@ -534,6 +535,23 @@ def _set_incident_slowness_metadata(d, svm):
     return d
 
 
+def _native_migrate_component(
+    ensemble, parent, tp, slowness, us, vp, vs, control,
+    ray_kernel=None, traced_geometry=None,
+):
+    ensemble = _apply_ray_kernel(ensemble, ray_kernel)
+    if traced_geometry is None:
+        return migrate_component(
+            ensemble,
+            parent, tp, slowness, us, vp, vs, control,
+        )
+    from pwmigpy.ccore.pwmigcore import migrate_component_traced
+
+    return migrate_component_traced(
+        ensemble, parent, tp, slowness, us, vp, vs, control, traced_geometry,
+    )
+
+
 def _migrate_component_parallel(
     query,
     dbname,
@@ -548,6 +566,7 @@ def _migrate_component_parallel(
     file_rootpath=None,
     monitor_memory=False,
     ray_kernel=None,
+    traced_geometry=None,
 ):
     """
     This small function is mostly a wrapper for the C++ function
@@ -609,9 +628,9 @@ def _migrate_component_parallel(
             f"Available worker memory = {vm.available / 1e9:.2f} GB after loading data with query={query}"
         )
     t1 = time.time()
-    pwdgrid = migrate_component(
-        _apply_ray_kernel(pwensemble, ray_kernel),
-        parent, TPfield, VPsvm, Us3d, Vp1d, Vs1d, control,
+    pwdgrid = _native_migrate_component(
+        pwensemble, parent, TPfield, VPsvm, Us3d, Vp1d, Vs1d, control,
+        ray_kernel=ray_kernel, traced_geometry=traced_geometry,
     )
     del pwensemble
     _validate_migration_component(pwdgrid, f"migrate_component {query!r}")
@@ -1139,6 +1158,7 @@ def migrate_event(
     monitor_memory=False,
     receiver_timing=False,
     ray_kernel=None,
+    traced_geometry=None,
 ):
     """
     Top level map function for pwmig.   pwmig is a "prestack" method
@@ -1158,6 +1178,12 @@ def migrate_event(
       and returning a RayKernel. The same operator is used in serial and Dask
       migration. Channel 3 then stores solid angle times response energy.
       Pass None for the beam's stored kernel or ordinary ray sampling.
+    :param traced_geometry: Optional mapping from each selected gridid to
+      a GCL field packed by :func:`pwmigpy.pwmig.raytrace.pack_traced_geometry`.
+      Requires receiver_timing=True. The field provides total Ps minus P lags
+      and physical deposition points. Explicit and stored ray kernels may
+      shape the response around a traced lag when every delay knot is zero.
+      Each Dask task receives its own field.
     :param receiver_timing: If True, anchor incident rays at the padded
       receiver surface with IASP91 P/Pdiff times instead of applying the
       bottom plane-wave shift. Requires a 1-D model consistent with IASP91
@@ -1358,6 +1384,16 @@ def migrate_event(
             f"number of plane wave Seismogram objects for sid={sid} is {n_total_this_sid}"
         )
     gridid_list = db.wf_Seismogram.find(query).distinct("gridid")
+    if traced_geometry is not None:
+        if not receiver_timing:
+            raise ValueError("traced_geometry requires receiver_timing=True")
+        if not isinstance(traced_geometry, Mapping):
+            raise TypeError("traced_geometry must map gridids to GCLvectorfield3d")
+        if any(
+            not isinstance(traced_geometry.get(gridid), GCLvectorfield3d)
+            for gridid in gridid_list
+        ):
+            raise ValueError("A traced GCLvectorfield3d is required for every selected gridid")
     # exit after printing memory estimates if dryrun is enabled
     if monitor_memory or dryrun:
         # ignore source_collection to create this object
@@ -1535,6 +1571,7 @@ def migrate_event(
                 db.name,
                 *common[:n_inputs],
                 ray_kernel=common[n_inputs] if ray_kernel is not None else None,
+                traced_geometry=None if traced_geometry is None else traced_geometry[gridid],
                 verbose=verbose,
                 file_rootpath=root_scratch_filename,
                 monitor_memory=monitor_memory,
@@ -1597,9 +1634,10 @@ def migrate_event(
             pwensemble = db.read_data(cursor, collection="wf_Seismogram")
             cursor.close()
             t1 = time.time()
-            pwdgrid = migrate_component(
-                _apply_ray_kernel(pwensemble, ray_kernel),
-                parent, TPfield, svm0, Us3d, Vp1d, Vs1d, control,
+            pwdgrid = _native_migrate_component(
+                pwensemble, parent, TPfield, svm0, Us3d, Vp1d, Vs1d, control,
+                ray_kernel=ray_kernel,
+                traced_geometry=None if traced_geometry is None else traced_geometry[gridid],
             )
             t2 = time.time()
             _validate_migration_component(pwdgrid, f"event {sid!r}, gridid {gridid!r}")

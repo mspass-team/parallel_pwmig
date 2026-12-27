@@ -112,7 +112,8 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
            GCLscalarfield3d& Us3d,
              VelocityModel_1d& Vp1d,
                VelocityModel_1d& Vs1d,
-                 Metadata& control, bool receiver_timed)
+                 Metadata& control, bool receiver_timed,
+                 const GCLvectorfield3d* traced=nullptr)
 {
   int k;  // primary depth index in loops.  Defined outside loops for error logging
   int kk;   // used repeatedly as an index in z running the reverse of index k
@@ -177,7 +178,7 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
   /* End get calls on control container */
 
   int n3=raygrid.n3;
-  double zmaxray;
+  double zmaxray=0.0;
   vector<double> Stime(n3), SPtime(n3);
   double t0,dt;
   t0=pwdata.t0();
@@ -264,176 +265,217 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
                             ErrorSeverity::Invalid);
       return result;
     }
+    if (traced && std::any_of(kernel.delay.begin(), kernel.delay.end(),
+                             [](double delay){return delay!=0.0;}))
+      throw MsPASSError("Traced total lags require zero ray kernel delay",
+                        ErrorSeverity::Invalid);
     apply_kernel=!kernel.identity();
   }
-  if (border_pad < 0 || raygrid.n3 < 2 ||
+  if (!traced && (border_pad < 0 || raygrid.n3 < 2 ||
       TPgrid.n1 < 2 || TPgrid.n2 < 2 || TPgrid.n3 < 2 ||
       i >= TPgrid.n1 || j >= TPgrid.n2 ||
       border_pad >= TPgrid.n1 - i || border_pad >= TPgrid.n2 - j ||
       (receiver_timed &&
        (TPgrid.n1 - raygrid.n1 != 2LL * border_pad ||
-        TPgrid.n2 - raygrid.n2 != 2LL * border_pad)))
+        TPgrid.n2 - raygrid.n2 != 2LL * border_pad))))
   {
     result.elog.log_error(algname,
       "S-ray index and border padding do not identify a valid P travel-time grid path",
       ErrorSeverity::Invalid);
     return result;
   }
-  /*
-  std::cout << "Debug migrate_one_seismogram:  "
-  << "result created with n3="<<n3<<std::endl;
-  */
-  // We need a reference ray for the incident wavefield.
-  // This ray is chopped up and transformed to GCLgrid coordinates
-  // in the integration loop below.  We compute it here to
-  // avoid constantly recomputing it
-  zmaxray = raygrid.depth(i,j,0);
-  zmaxray *= zpad;                      // Small upward adjustment to avoid rubber banding
-  // problems in 3d media
-
-  // Now compute a series of vectorish quantities that
-  // are parallel with the ray path associated with the
-  // current seismogram (i,j).  First we compute the S wave
-  // travel time down this ray path (i.e. ordered from surface down)
-  Stime = compute_Stime(Us3d,i,j,raygrid,use_3d_vmodel);
-  /*
-  std::cout << "Debug migrate_one_seismogram:  "
-  << "compute_Stime return vector of length="<<Stime.size()<<endl;
-  */
-  // Now we compute the gradient in the S ray travel time
-  // for each point on the ray.  Could have been done with
-  // less memory use in the loop below, but the simplification
-  // it provides seems useful to me.  Note this is a 3xn3 matrix
-  // like gradTp that is filled inside the loop
-  dmatrix gradTs=compute_gradS(raygrid,i,j,Vs1d);
-  /*
-  std::cout << "Debug migrate_one_seismogram:  "
-  << "Number of columns in matrix returned by compute_gradS="<<gradTs.columns()<<std::endl;
-  */
-  dmatrix gradTp(3,n3);
-  dmatrix nup(3,n3);
+  dmatrix gradTs(3,n3), gradTp(3,n3), nup(3,n3);
   vector<double> zP(n3);
-  // Now loop over each point on this ray computing the
-  // p wave path and using it to compute the P time and
-  // fill the vector gradP matrix
-  // Note the double index, one running forward (k) and
-  // a second (kk) running backward.  This complication is
-  // caused by raygrid having upward oriented curves while
-  // the S ray path (pathptr) is oriented downward.
-  // Only need to compute P time to surface once for
-  // each ray so we compute it before the loop below
-  double Tpr=TPgrid.val[i+border_pad][j+border_pad][TPgrid.n3-1];
-  /* This is the position of the incident ray at the base of the model.
-   * Common for all in next loop and needed for travel time calculation.
-   * Note the ugly border pad construct necessary to account for padding
-   * efficiently - avoids a lookup */
-  Geographic_point rTP_gp=fetch_TP_point_at_base(TPgrid,i+border_pad,j+border_pad);
-  // Keep all lookup state local to the ray.
-  std::vector<int> lookup_origin;
-	lookup_origin = TPgrid.get_lookup_origin();
-	int ix1_0, ix2_0, ix3_0;
-	ix1_0 = lookup_origin[0];
-	ix2_0 = lookup_origin[1];
-	ix3_0 = lookup_origin[2];
-  std::array<int, 3> previous_cell{};
-  bool have_previous_cell=false;
-  for(k=0,kk=raygrid.n3-1;k<raygrid.n3;++k,--kk)
+  if(traced)
   {
-    // Use the same origin as an independent point query. In a curved
-    // grid the fast cell search can otherwise depend on the previous
-    // S sample (and hence the step size and direction of traversal).
-    if (receiver_timed) {
-      ix1_0 = lookup_origin[0];
-      ix2_0 = lookup_origin[1];
-      ix3_0 = lookup_origin[2];
-    }
-    const Cartesian_point point(
-      raygrid.x1[i][j][kk], raygrid.x2[i][j][kk], raygrid.x3[i][j][kk]);
-    // The lookup indices can depend on the previous bottom-clock sample.
-    // A retry from the independent origin can provide a better candidate,
-    // but both attempts must verify the same physical point in a true cell.
-    int error_lookup=0, pi=0, pj=0, pk=0;
-    std::array<double, 8> weights;
-    const auto locate = [&]()
+    const auto station=parent.get_coordinates(i,j);
+    const int top=n3-1;
+    if(std::hypot(raygrid.x1[i][j][top]-station.x1,
+                  raygrid.x2[i][j][top]-station.x2,
+                  raygrid.x3[i][j][top]-station.x3)>1.e-7)
+      throw MsPASSError("migrate_component_traced: displaced receiver endpoint",
+                        ErrorSeverity::Invalid);
+    for(int k=0;k<n3;++k)
     {
-      error_lookup=TPgrid.parallel_lookup(
-        point.x1, point.x2, point.x3, ix1_0, ix2_0, ix3_0);
-      pi=ix1_0;
-      pj=ix2_0;
-      pk=ix3_0;
-      return error_lookup==0 && find_remap_weights(TPgrid, point, pi,pj,pk,weights);
-    };
-    bool contained=locate();
-    if (!contained && have_previous_cell)
-    {
-      // Adjacent S samples are normally close in the P ray lattice.
-      // Retry only with a previously verified cell on this same S ray.
-      pi=previous_cell[0];
-      pj=previous_cell[1];
-      pk=previous_cell[2];
-      contained=find_remap_weights(TPgrid, point, pi,pj,pk,weights);
-      if (contained && !receiver_timed)
+      const int kk=n3-1-k;
+      const double* v=traced->val[i][j][kk];
+      const double pn=std::hypot(v[1],v[2],v[3]);
+      const double sn=std::hypot(v[4],v[5],v[6]);
+      zP[k]=raygrid.depth(i,j,kk);
+      if(!std::all_of(v,v+9,[](double x){return std::isfinite(x);}) ||
+         !std::isfinite(zP[k]) || (k>0 && zP[k]<=zP[k-1]) ||
+         !(pn>0.0 && sn>0.0) || v[7]<0.0 ||
+         !(v[8]==0.0 || v[8]==1.0))
+        throw MsPASSError("migrate_component_traced: invalid path sample",
+                          ErrorSeverity::Invalid);
+      SPtime[k]=v[8]==1.0 ? v[0] : std::numeric_limits<double>::quiet_NaN();
+      for(int l=0;l<3;++l)
       {
-        ix1_0=pi;
-        ix2_0=pj;
-        ix3_0=pk;
+        gradTp(l,k)=v[1+l];
+        gradTs(l,k)=v[4+l];
+        nup(l,k)=gradTp(l,k)/pn;
       }
     }
-    if (!contained && !receiver_timed)
+  }
+  else
+  {
+    /*
+    std::cout << "Debug migrate_one_seismogram:  "
+    << "result created with n3="<<n3<<std::endl;
+    */
+    // We need a reference ray for the incident wavefield.
+    // This ray is chopped up and transformed to GCLgrid coordinates
+    // in the integration loop below.  We compute it here to
+    // avoid constantly recomputing it
+    zmaxray = raygrid.depth(i,j,0);
+    zmaxray *= zpad;                      // Small upward adjustment to avoid rubber banding
+    // problems in 3d media
+
+    // Now compute a series of vectorish quantities that
+    // are parallel with the ray path associated with the
+    // current seismogram (i,j).  First we compute the S wave
+    // travel time down this ray path (i.e. ordered from surface down)
+    Stime = compute_Stime(Us3d,i,j,raygrid,use_3d_vmodel);
+    /*
+    std::cout << "Debug migrate_one_seismogram:  "
+    << "compute_Stime return vector of length="<<Stime.size()<<endl;
+    */
+    // Now we compute the gradient in the S ray travel time
+    // for each point on the ray.  Could have been done with
+    // less memory use in the loop below, but the simplification
+    // it provides seems useful to me.  Note this is a 3xn3 matrix
+    // like gradTp that is filled inside the loop
+    gradTs=compute_gradS(raygrid,i,j,Vs1d);
+    /*
+    std::cout << "Debug migrate_one_seismogram:  "
+    << "Number of columns in matrix returned by compute_gradS="<<gradTs.columns()<<std::endl;
+    */
+
+
+
+    // Now loop over each point on this ray computing the
+    // p wave path and using it to compute the P time and
+    // fill the vector gradP matrix
+    // Note the double index, one running forward (k) and
+    // a second (kk) running backward.  This complication is
+    // caused by raygrid having upward oriented curves while
+    // the S ray path (pathptr) is oriented downward.
+    // Only need to compute P time to surface once for
+    // each ray so we compute it before the loop below
+    double Tpr=TPgrid.val[i+border_pad][j+border_pad][TPgrid.n3-1];
+    /* This is the position of the incident ray at the base of the model.
+     * Common for all in next loop and needed for travel time calculation.
+     * Note the ugly border pad construct necessary to account for padding
+     * efficiently - avoids a lookup */
+    Geographic_point rTP_gp=fetch_TP_point_at_base(TPgrid,i+border_pad,j+border_pad);
+    // Keep all lookup state local to the ray.
+    std::vector<int> lookup_origin;
+    lookup_origin = TPgrid.get_lookup_origin();
+    int ix1_0, ix2_0, ix3_0;
+    ix1_0 = lookup_origin[0];
+    ix2_0 = lookup_origin[1];
+    ix3_0 = lookup_origin[2];
+    std::array<int, 3> previous_cell{};
+    bool have_previous_cell=false;
+    for(k=0,kk=raygrid.n3-1;k<raygrid.n3;++k,--kk)
     {
-      ix1_0=lookup_origin[0];
-      ix2_0=lookup_origin[1];
-      ix3_0=lookup_origin[2];
-      contained=locate();
-    }
-    if (!contained)
-    {
-      stringstream ss;
-      ss << "P travel-time grid lookup failed at ray index " << k
-         << " (lookup status " << error_lookup << ", no containing cell) for slowness grid "
-         << gridid << ", grid position (" << i << ", " << j << ")";
-      result.elog.log_error(algname, ss.str(), ErrorSeverity::Invalid);
-      return result;
-    }
-    previous_cell={pi,pj,pk};
-    have_previous_cell=true;
-    double Tpx=0.0;
-    for (int c=0; c<8; ++c)
-      Tpx += weights[c]*TPgrid.val[pi+(c&1)][pj+((c>>1)&1)][pk+(c>>2)];
-    // The ray-tube coordinates of the scalar sample also interpolate its
-    // four upward tangents and identify its crossing of the base surface.
-    std::array<double, 3> tangent{}, base{};
-    for (int c=0; c<4; ++c)
-    {
-      const int a=pi+(c&1), b=pj+(c>>1);
-      const double w=weights[c]+weights[c+4];
-      tangent[0] += w*(TPgrid.x1[a][b][pk+1]-TPgrid.x1[a][b][pk]);
-      tangent[1] += w*(TPgrid.x2[a][b][pk+1]-TPgrid.x2[a][b][pk]);
-      tangent[2] += w*(TPgrid.x3[a][b][pk+1]-TPgrid.x3[a][b][pk]);
-      if (!receiver_timed)
-      {
-        base[0] += w*TPgrid.x1[a][b][0];
-        base[1] += w*TPgrid.x2[a][b][0];
-        base[2] += w*TPgrid.x3[a][b][0];
+      // Use the same origin as an independent point query. In a curved
+      // grid the fast cell search can otherwise depend on the previous
+      // S sample (and hence the step size and direction of traversal).
+      if (receiver_timed) {
+        ix1_0 = lookup_origin[0];
+        ix2_0 = lookup_origin[1];
+        ix3_0 = lookup_origin[2];
       }
+      const Cartesian_point point(
+        raygrid.x1[i][j][kk], raygrid.x2[i][j][kk], raygrid.x3[i][j][kk]);
+      // The lookup indices can depend on the previous bottom-clock sample.
+      // A retry from the independent origin can provide a better candidate,
+      // but both attempts must verify the same physical point in a true cell.
+      int error_lookup=0, pi=0, pj=0, pk=0;
+      std::array<double, 8> weights;
+      const auto locate = [&]()
+      {
+        error_lookup=TPgrid.parallel_lookup(
+          point.x1, point.x2, point.x3, ix1_0, ix2_0, ix3_0);
+        pi=ix1_0;
+        pj=ix2_0;
+        pk=ix3_0;
+        return error_lookup==0 && find_remap_weights(TPgrid, point, pi,pj,pk,weights);
+      };
+      bool contained=locate();
+      if (!contained && have_previous_cell)
+      {
+        // Adjacent S samples are normally close in the P ray lattice.
+        // Retry only with a previously verified cell on this same S ray.
+        pi=previous_cell[0];
+        pj=previous_cell[1];
+        pk=previous_cell[2];
+        contained=find_remap_weights(TPgrid, point, pi,pj,pk,weights);
+        if (contained && !receiver_timed)
+        {
+          ix1_0=pi;
+          ix2_0=pj;
+          ix3_0=pk;
+        }
+      }
+      if (!contained && !receiver_timed)
+      {
+        ix1_0=lookup_origin[0];
+        ix2_0=lookup_origin[1];
+        ix3_0=lookup_origin[2];
+        contained=locate();
+      }
+      if (!contained)
+      {
+        stringstream ss;
+        ss << "P travel-time grid lookup failed at ray index " << k
+           << " (lookup status " << error_lookup << ", no containing cell) for slowness grid "
+           << gridid << ", grid position (" << i << ", " << j << ")";
+        result.elog.log_error(algname, ss.str(), ErrorSeverity::Invalid);
+        return result;
+      }
+      previous_cell={pi,pj,pk};
+      have_previous_cell=true;
+      double Tpx=0.0;
+      for (int c=0; c<8; ++c)
+        Tpx += weights[c]*TPgrid.val[pi+(c&1)][pj+((c>>1)&1)][pk+(c>>2)];
+      // The ray-tube coordinates of the scalar sample also interpolate its
+      // four upward tangents and identify its crossing of the base surface.
+      std::array<double, 3> tangent{}, base{};
+      for (int c=0; c<4; ++c)
+      {
+        const int a=pi+(c&1), b=pj+(c>>1);
+        const double w=weights[c]+weights[c+4];
+        tangent[0] += w*(TPgrid.x1[a][b][pk+1]-TPgrid.x1[a][b][pk]);
+        tangent[1] += w*(TPgrid.x2[a][b][pk+1]-TPgrid.x2[a][b][pk]);
+        tangent[2] += w*(TPgrid.x3[a][b][pk+1]-TPgrid.x3[a][b][pk]);
+        if (!receiver_timed)
+        {
+          base[0] += w*TPgrid.x1[a][b][0];
+          base[1] += w*TPgrid.x2[a][b][0];
+          base[2] += w*TPgrid.x3[a][b][0];
+        }
+      }
+      const double norm=std::hypot(tangent[0],tangent[1],tangent[2]);
+      if (!std::isfinite(Tpx) || !std::isfinite(norm) || norm<=0.0)
+      {
+        result.elog.log_error(algname, "Invalid local P time or ray tangent",
+                              ErrorSeverity::Invalid);
+        return result;
+      }
+      zP[k]=raygrid.depth(i,j,kk);
+      const double vp=Vp1d.getv(zP[k]);
+      for (int l=0; l<3; ++l)
+      {
+        nup(l,k)=tangent[l]/norm;
+        gradTp(l,k)=nup(l,k)/vp;
+      }
+      const double tdelta=receiver_timed ? 0.0 : compute_delta_p_term(
+        TPgrid.ctog(base[0],base[1],base[2]),rTP_gp,incident);
+      SPtime[k] = Tpx + Stime[k] + tdelta - Tpr;
     }
-    const double norm=std::hypot(tangent[0],tangent[1],tangent[2]);
-    if (!std::isfinite(Tpx) || !std::isfinite(norm) || norm<=0.0)
-    {
-      result.elog.log_error(algname, "Invalid local P time or ray tangent",
-                            ErrorSeverity::Invalid);
-      return result;
-    }
-    zP[k]=raygrid.depth(i,j,kk);
-    const double vp=Vp1d.getv(zP[k]);
-    for (int l=0; l<3; ++l)
-    {
-      nup(l,k)=tangent[l]/norm;
-      gradTp(l,k)=nup(l,k)/vp;
-    }
-    const double tdelta=receiver_timed ? 0.0 : compute_delta_p_term(
-      TPgrid.ctog(base[0],base[1],base[2]),rTP_gp,incident);
-    SPtime[k] = Tpx + Stime[k] + tdelta - Tpr;
+
   }
 
   // We now interpolate the data with tlag values to map
@@ -585,9 +627,15 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
     // The solid-angle bundle follows the outgoing S beam.
     const auto residual = beam_residual(pwdata);
     SlownessVector outgoing(ux + residual.first, uy + residual.second, incident.azimuth());
-    result.domega=compute_domega_for_path(outgoing,dux,duy,
-      Vs1d, zmaxray,dz,
-      raygrid, i, j, gradTp,zP);
+    if(traced)
+    {
+      result.domega.resize(n3);
+      for(int k=0;k<n3;++k)
+        result.domega[k]=traced->val[i][j][n3-1-k][7];
+    }
+    else
+      result.domega=compute_domega_for_path(outgoing,dux,duy,
+        Vs1d, zmaxray,dz,raygrid,i,j,gradTp,zP);
     if(use_grt_weights)
     {
 /*
@@ -684,6 +732,15 @@ PWMIGmigrated_seismogram ReceiverTimedPGrid::migrate(
     Metadata& control) {
   return migrate_ray(pwdata, parent, raygrid, field, Us3d, Vp1d, Vs1d,
                      control, true);
+}
+
+PWMIGmigrated_seismogram ReceiverTimedPGrid::migrate_traced(
+    Seismogram& pwdata, GCLgrid& parent, GCLscalarfield3d& raygrid,
+    GCLscalarfield3d& Us3d, VelocityModel_1d& Vp1d, VelocityModel_1d& Vs1d,
+    Metadata& control, const GCLvectorfield3d& traced)
+{
+  return migrate_ray(pwdata,parent,raygrid,field,Us3d,Vp1d,Vs1d,
+                     control,true,&traced);
 }
 
 } // End namespace
