@@ -1,5 +1,7 @@
 # Direct PWMIG images of d410 and d660
 
+[Compare the original rays and four successive migration stages on the same USArray beams](../usarray_migration/README.md).
+
 The colored sections below are slices of the signed radial image on the
 three-dimensional migration grid. DGRtm and SPECFEM3D each simulated the
 same 14 km depression of d410 and 16 km uplift of d660. The black curves

@@ -1,5 +1,7 @@
 # Signed finite-duration migration along Ps rays
 
+[Compare the original rays and four successive migration stages on the same USArray beams](usarray_migration/README.md).
+
 A beam can illuminate a trial conversion point over several time samples.
 `RayKernel` specifies the **signed beam response to a unit scatterer** at
 each ray depth, and an optional correction to its predicted differential
