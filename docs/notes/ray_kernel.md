@@ -78,13 +78,13 @@ from pwmigpy.pwmig.sensitivity import ps_log_vs_sensitivity
 
 def kernel_for_beam(beam):
     table = tables[beam["gridid"], beam["ix1"], beam["ix2"]]
-    response = table["unit_sv_transfer"]  # shape (depth, odd tap count)
+    pulse = table["unit_sv_pulse"]  # one shared, odd-length response
     coefficient = ps_log_vs_sensitivity(
         table["p_s_km"], table["vp_km_s"], table["vs_km_s"]
     )
     return RayKernel(
-        coefficient[..., None] * response,
-        beam.dt, table["depth_km"], table["delta_ps_s"],
+        pulse, beam.dt, table["depth_km"], table["delta_ps_s"],
+        gain=coefficient,
     )
 
 field = migrate_event(
@@ -119,8 +119,9 @@ continuity of displacement and traction gives
 
 The coefficient vanishes at normal incidence. It requires propagating P
 and SV. The caller supplies the remaining transmission, signed receiver
-projection, acquisition and RF transfer in `unit_sv_transfer`. A complete
-independent signed response can instead be passed to `RayKernel` directly.
+projection, acquisition and RF transfer in `unit_sv_pulse`. Use `gain` for a signed scalar per knot when the pulse
+shape is shared. A different signed response per depth can be passed as a
+complete two-dimensional array to `RayKernel` without `gain`.
 Apply each factor only once. The operator acts along the native 3-D ray.
 Off-ray scattering, multipathing and coupling between different subsurface
 points require additional propagation information.

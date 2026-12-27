@@ -33,7 +33,9 @@ class RayKernel:
     """Unit-scatterer beam response and additive differential time in seconds.
 
     A one-dimensional response is shared over depth. A matrix has one
-    row per increasing depth knot. Columns are equally spaced by ``dt``
+    row per increasing depth knot. A signed ``gain`` vector scales a
+    shared pulse at each depth without storing a dense response.
+    Columns are equally spaced by ``dt``
     and centered on zero lag. The response must use the same polarity,
     sampling interval and shaping as the observed beam. Positive delay
     means that the predicted conversion arrives later.
@@ -43,8 +45,8 @@ class RayKernel:
     depth and gives zero illumination beyond the supplied range.
     """
 
-    def __init__(self, response, dt, depths_km=None, delay_s=0.0):
-        if any(np.iscomplexobj(a) for a in (response, dt, depths_km, delay_s)):
+    def __init__(self, response, dt, depths_km=None, delay_s=0.0, *, gain=None):
+        if any(np.iscomplexobj(a) for a in (response, dt, depths_km, delay_s, gain)):
             raise ValueError("ray kernel samples and coordinates must be real")
         self.dt = float(dt)
         if not np.isfinite(self.dt) or self.dt <= 0:
@@ -71,8 +73,16 @@ class RayKernel:
         ):
             raise ValueError("response needs finite odd-length rows matching depths")
         # BSON string metadata travels with the beam through GridFS and Dask.
-        # Format 2 stores a common pulse once, even for long delay tables.
-        if k.ndim == 1 and z.size > 1:
+        # Formats 2 and 3 store one pulse and interpolate only delay and gain.
+        if gain is not None:
+            scale = np.asarray(gain, dtype=float)
+            if k.ndim != 1 or scale.shape != z.shape or not np.isfinite(scale).all():
+                raise ValueError(
+                    "gain needs a shared pulse and one finite value per depth"
+                )
+            version = 3
+            values = np.concatenate((k, np.column_stack((z, lag, scale)).ravel()))
+        elif k.ndim == 1 and z.size > 1:
             version = 2
             values = np.concatenate((k, np.column_stack((z, lag)).ravel()))
         else:
@@ -83,7 +93,7 @@ class RayKernel:
         )
 
     @classmethod
-    def ricker(cls, peak_hz, dt, *, depths_km=None, delay_s=0.0):
+    def ricker(cls, peak_hz, dt, *, depths_km=None, delay_s=0.0, gain=None):
         """Match a unit-peak Ricker pulse truncated at one period on each side."""
         dt, peak_hz = float(dt), float(peak_hz)
         if not (0 < dt < np.inf and 0 < peak_hz < 0.5 / dt):
@@ -93,13 +103,13 @@ class RayKernel:
             raise ValueError("Ricker sample count exceeds the beam metadata size")
         half = int(np.ceil(1 / (peak_hz * dt)))
         a = (np.pi * peak_hz * dt * np.arange(-half, half + 1)) ** 2
-        return cls((1 - 2 * a) * np.exp(-a), dt, depths_km, delay_s)
+        return cls((1 - 2 * a) * np.exp(-a), dt, depths_km, delay_s, gain=gain)
 
     def attach(self, beam):
         """Set the kernel in place on a P-relative MsPASS Seismogram and return it."""
         from pwmigpy.ccore import pwmigcore
 
-        if getattr(pwmigcore, "RAY_KERNEL_VERSION", 0) < 2:
+        if getattr(pwmigcore, "RAY_KERNEL_VERSION", 0) < int(self._table[0]):
             raise RuntimeError("rebuild pwmigcore before using RayKernel")
         if not beam.time_is_relative() or beam.dt != self.dt:
             raise ValueError("kernel requires a relative beam clock with matching dt")

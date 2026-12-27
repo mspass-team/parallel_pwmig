@@ -32,7 +32,7 @@ struct BeamRayKernel
   size_t nt=0;
   bool shared=false;
   long double shared_power=0.0;
-  std::vector<double> depth, delay, taps;
+  std::vector<double> depth, delay, gain, taps;
 
   bool read(const std::string& text, double beam_dt)
   {
@@ -40,11 +40,13 @@ struct BeamRayKernel
     stream.imbue(std::locale::classic());
     size_t version, nz;
     double dt;
-    if (!(stream >> version >> dt >> nz >> nt) || (version!=1 && version!=2)
+    if (!(stream >> version >> dt >> nz >> nt) || (version<1 || version>3)
         || dt!=beam_dt || nz==0 || nt==0 || nt%2==0 || nt>text.size()
-        || (version==1 ? nz>text.size()/nt : nz>text.size()/2))
+        || (version==1 ? nz>text.size()/nt : nz>text.size()/version))
       return false;
-    shared = version==2 || nz==1;
+    shared = version>=2 || nz==1;
+    if (version==3)
+      gain.resize(nz);
     depth.resize(nz);
     delay.resize(nz);
     taps.resize(shared ? nt : nz*nt);
@@ -54,14 +56,17 @@ struct BeamRayKernel
           return false;
       return true;
     };
-    // Version 2 stores a shared response once, before the depth/delay table.
-    if (version==2 && !read_taps(0))
+    // Versions 2 and 3 store a shared response before the depth table.
+    // Version 3 also gives a signed multiplier at each depth knot.
+    if (version>=2 && !read_taps(0))
       return false;
     for (size_t row=0; row<nz; ++row)
     {
       if (!(stream >> depth[row] >> delay[row]) || !std::isfinite(depth[row])
           || !std::isfinite(delay[row]) || (row>0 &&
           (depth[row]<=depth[row-1] || !std::isfinite(depth[row]-depth[row-1]))))
+        return false;
+      if (version==3 && (!(stream >> gain[row]) || !std::isfinite(gain[row])))
         return false;
       if (version==1 && !read_taps(row*nt))
         return false;
@@ -74,7 +79,8 @@ struct BeamRayKernel
 
   bool identity() const
   {
-    return depth.size()==1 && nt==1 && delay[0]==0.0 && taps[0]==1.0;
+    return depth.size()==1 && nt==1 && delay[0]==0.0 && taps[0]==1.0
+      && (gain.empty() || gain[0]==1.0);
   }
 
   bool bracket(double z, size_t& lower, size_t& upper, double& fraction) const
@@ -499,6 +505,10 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
     const auto interpolate = [fraction](double a, double b) {
       return (1.0-fraction)*a + fraction*b;
     };
+    const long double gain=kernel.gain.empty() ? 1.0
+      : interpolate(kernel.gain[lower],kernel.gain[upper]);
+    if (gain==0.0)
+      continue;
     const double center=SPtime[k]+interpolate(kernel.delay[lower],kernel.delay[upper]);
     long double power=kernel.shared_power;
     if (kernel.shared && power==0.0)
@@ -527,11 +537,13 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
     }
     if (!recorded || power==0.0)
       continue;
-    kernel_energy[k]=static_cast<double>(power);
+    // For a shared pulse K=gain*taps, apply gain once per depth to
+    // the normalization and illumination, rather than scaling each tap.
+    kernel_energy[k]=static_cast<double>(power*gain*gain);
     bool valid=std::isfinite(kernel_energy[k]) && kernel_energy[k]>0.0;
     for (int component=0; component<3; ++component)
     {
-      out[component]=static_cast<double>(numerator[component]/power);
+      out[component]=static_cast<double>(numerator[component]/(power*gain));
       valid=valid && std::isfinite(out[component]);
     }
     if (!valid)

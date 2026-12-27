@@ -289,6 +289,14 @@ def test_signed_kernel_sampling_uses_physical_lag_and_recorded_support():
     assert live.any()
     np.testing.assert_allclose(data[:, live], response[:, live] / power, atol=1e-12)
     np.testing.assert_allclose(illum[live], power * weight[live], atol=1e-12)
+    # A sign change and a null interval have the same effect in dense and
+    # factored response tables, including the illumination used to stack.
+    z, gain = [-1, 240, 315, 900], np.array([-2.0, 0, 0, 1.5])
+    factored = migrate(t, RayKernel(taps, 0.05, z, delay, gain=gain))
+    dense = migrate(t, RayKernel(gain[:, None] * taps, 0.05, z, delay))
+    for actual, expected in zip(factored, dense):
+        np.testing.assert_allclose(actual, expected, atol=1e-12, rtol=1e-12)
+    assert np.any(live & (factored[1] == 0))
     partial = RayKernel([taps, taps], 0.05, [-1, 900], [delay, delay])
     gapped, gate = migrate(t, partial, "-2 30 40 123")
     missing = live & (gate == 0)
