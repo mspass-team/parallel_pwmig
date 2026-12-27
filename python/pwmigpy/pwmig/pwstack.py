@@ -48,6 +48,8 @@ from pwmigpy.ccore.pwmigcore import (
     pwstack_ensemble,
 )
 from pwmigpy.db.database import GCLdbread
+from pwmigpy.pwmig.residual_psf import attach_residual_psf_weights
+from pwmigpy.pwmig.station_plane import decompose_station_aperture
 
 
 def TopMuteFromPf(pf, tag):
@@ -106,6 +108,25 @@ class pwstack_control:
         # These are control parameters passed to pwstack_ensemble
         self.tstart = pf.get_double("data_time_window_start")
         self.tend = pf.get_double("data_time_window_end")
+        self.residual_psf_frequency_band = None
+        self.residual_psf_floor = 0.05
+        self.station_plane_damping = (
+            pf.get_double("station_plane_damping")
+            if pf.is_defined("station_plane_damping")
+            else 0.0
+        )
+        if not math.isfinite(self.station_plane_damping) or self.station_plane_damping < 0:
+            raise ValueError("Station-plane damping must be finite and nonnegative")
+        if pf.is_defined("use_residual_psf_weighting") and pf.get_bool(
+            "use_residual_psf_weighting"
+        ):
+            if self.station_plane_damping > 0:
+                raise ValueError("Station-plane decomposition and scalar PSF weighting are mutually exclusive")
+            low = pf.get_double("residual_psf_min_frequency_hz")
+            high = pf.get_double("residual_psf_max_frequency_hz")
+            self.residual_psf_frequency_band = (low, high)
+            if pf.is_defined("residual_psf_weight_floor"):
+                self.residual_psf_floor = pf.get_double("residual_psf_weight_floor")
         self.SlowGrid = RectangularSlownessGrid(pf, slowness_grid_tag)
         self.data_mute = TopMuteFromPf(pf, data_mute_tag)
         self.stack_mute = TopMuteFromPf(pf, stack_mute_tag)
@@ -599,8 +620,20 @@ def pwstack_ensemble_python(
     centroid_cutoff,
     save_history,
     algid,
+    residual_psf_frequency_band=None,
+    residual_psf_floor=0.05,
+    station_plane_damping=0.0,
 ):
-    return pwstack_ensemble(
+    if not math.isfinite(station_plane_damping) or station_plane_damping < 0:
+        raise ValueError("Station-plane damping must be finite and nonnegative")
+    if station_plane_damping and residual_psf_frequency_band is not None:
+        raise ValueError("Station-plane decomposition and scalar PSF weighting are mutually exclusive")
+    export = (
+        {"export_residual_psf_aperture": True}
+        if residual_psf_frequency_band is not None or station_plane_damping
+        else {}
+    )
+    stacked = pwstack_ensemble(
         ens,
         slowness_grid,
         data_mute,
@@ -613,7 +646,13 @@ def pwstack_ensemble_python(
         centroid_cutoff,
         save_history,
         algid,
+        **export,
     )
+    if station_plane_damping and stacked.live:
+        decompose_station_aperture(ens, stacked, stack_mute, aperture, station_plane_damping)
+    elif residual_psf_frequency_band is not None:
+        attach_residual_psf_weights(stacked, residual_psf_frequency_band, residual_psf_floor)
+    return stacked
 
 
 def pwstack(
@@ -799,7 +838,7 @@ def pwstack(
                 print("Starting main processing using serial algorithm")
             for q in allqueries:
                 ens = read_ensemble(q, db, control, srcmatcher, sitematcher)
-                ens = pwstack_ensemble(
+                ens = pwstack_ensemble_python(
                     ens,
                     control.SlowGrid,
                     control.data_mute,
@@ -812,6 +851,9 @@ def pwstack(
                     control.centroid_cutoff,
                     save_history,
                     "",
+                    control.residual_psf_frequency_band,
+                    control.residual_psf_floor,
+                    control.station_plane_damping,
                 )
 
                 # This repeats code in save_ensemble_parallel and maybe
@@ -854,6 +896,9 @@ def pwstack(
                 control.centroid_cutoff,
                 save_history,
                 "",
+                control.residual_psf_frequency_band,
+                control.residual_psf_floor,
+                control.station_plane_damping,
             )
             mybag = mybag.map(
                 save_ensemble,

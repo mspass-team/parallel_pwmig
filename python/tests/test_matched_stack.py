@@ -1,0 +1,108 @@
+"""Joint native and Python regressions for the matched PW stack."""
+
+import pickle
+
+import numpy as np
+import pytest
+
+from pwmigpy.ccore.gclgrid import GCLscalarfield3d
+from pwmigpy.ccore.pwmigcore import migrate_component
+from pwmigpy.pwmig.gridstacker import normalize_by_solid_angle
+from pwmigpy.pwmig.residual_psf import residual_psf_weights
+from pwmigpy.pwmig.sensitivity import RayKernel
+from test_native_beam_geometry import beams, ray_fixture, seismogram, slowness_matrix
+
+
+@pytest.mark.parametrize("signed_kernel", [False, True])
+def test_matched_native_denominator_and_pickle(signed_kernel):
+    incident = np.array([0.048, -0.025])
+    parent, _, _, vp, vs, control, timed = ray_fixture(incident, incident)
+    incident_at_receivers = slowness_matrix(np.broadcast_to(incident, (5, 5, 2)))
+    time = -2.0 + 0.05 * np.arange(2501)
+    beam = seismogram(*incident, np.cos(0.2 * time))
+    beam["dux"], beam["duy"] = 0.012, 0.004
+    beam["pwstack_support"] = "-2 30 40 123"
+    if signed_kernel:
+        RayKernel([0.5, -1, 0.25], 0.05, [-1, 900], 0.225).attach(beam)
+
+    def migrate():
+        image = migrate_component(
+            beams(beam),
+            parent,
+            timed,
+            incident_at_receivers,
+            GCLscalarfield3d(),
+            vp,
+            vs,
+            control,
+        )
+        restored = pickle.loads(pickle.dumps(image))
+        for k in range(image.n3):
+            np.testing.assert_array_equal(
+                image.get_value(2, 2, k), restored.get_value(2, 2, k)
+            )
+        return np.asarray([restored.get_value(2, 2, k) for k in range(image.n3)])
+
+    legacy = migrate()
+    assert legacy.shape[1] == 5
+    control["use_matched_stack_normalization"] = True
+    matched = migrate()
+    assert matched.shape[1] == 6
+    np.testing.assert_allclose(matched[:, :5], legacy, rtol=1e-13)
+    assert np.any(matched[:, 5] > 0) and np.any(matched[:, 5] == 0)
+    np.testing.assert_array_equal(matched[:, 5], legacy[:, 3] * legacy[:, 4])
+    control["use_matched_stack_normalization"] = False
+    control["use_residual_psf_weighting"] = True
+    beam["residual_psf_weight"] = 0.25
+    adaptive = migrate()
+    np.testing.assert_array_equal(adaptive[:, 3:5], matched[:, 3:5])
+    np.testing.assert_allclose(adaptive[:, :3], matched[:, :3] * 0.25, rtol=1e-13)
+    np.testing.assert_array_equal(adaptive[:, 5], matched[:, 5] * 0.25)
+    normalized, inverse = normalize_by_solid_angle(adaptive[None, None], 0)
+    assert np.array_equal(inverse.mask.ravel(), adaptive[:, 5] == 0)
+    expected = np.divide(
+        matched[:, :3],
+        matched[:, 5, None],
+        out=np.zeros_like(matched[:, :3]),
+        where=matched[:, 5, None] > 0,
+    )
+    np.testing.assert_allclose(normalized[0, 0], expected)
+
+
+def test_broadband_psf_distinguishes_off_axis_wave_and_monochromatic_alias():
+    # A periodic 100 km receiver spacing aliases 0.01 s/km at 1 Hz.
+    # The coherent wave is off-axis and 0.67 Hz separates it from zero.
+    coordinates = np.array([(x * 100, y * 80) for x in range(4) for y in range(3)])
+    residuals = np.array([[0, 0], [0.01, 0], [-0.006, 0.009]])
+    frequencies = np.array([0.67, 1.0])
+    station_weights = np.arange(1, 13)
+    phase = coordinates @ (residuals - residuals[1]).T
+    power = np.asarray(
+        [
+            np.abs(
+                np.average(
+                    np.exp(2j * np.pi * f * phase), axis=0, weights=station_weights
+                )
+            )
+            ** 2
+            for f in frequencies
+        ]
+    )
+    assert power[1, 0] == pytest.approx(power[1, 1])
+    confidence = residual_psf_weights(
+        coordinates, station_weights, residuals, frequencies, power
+    )
+    assert confidence[1] > 0.99
+    assert 0 < confidence[0] < 0.1
+    assert 0 < confidence[2] < 0.1
+    flipped = residual_psf_weights(
+        coordinates, station_weights, -residuals, frequencies, power
+    )
+    np.testing.assert_allclose(confidence, flipped)
+
+
+def test_single_receiver_has_no_slowness_discrimination():
+    np.testing.assert_array_equal(
+        residual_psf_weights([[0, 0]], [1], [[0, 0], [0.01, 0]], [0.5], [[1, 1]]),
+        [1, 1],
+    )

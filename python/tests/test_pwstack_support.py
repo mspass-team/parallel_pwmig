@@ -6,6 +6,7 @@ from mspasspy.ccore.algorithms.basic import _TopMute
 from mspasspy.ccore.seismic import Seismogram, SeismogramEnsemble, TimeReferenceType
 from mspasspy.ccore.utility import AntelopePf
 
+from pwmigpy.pwmig.residual_psf import attach_residual_psf_weights
 from pwmigpy.ccore.pwmigcore import (
     DepthDependentAperture,
     RectangularSlownessGrid,
@@ -20,7 +21,7 @@ def test_pwstack_normalizes_only_available_shifted_samples(tmp_path):
     shifts = RectangularSlownessGrid("residual", -0.01, 0.0, 0.02, 1.0, 2, 1)
     mute = _TopMute(-100.0, -99.0, "linear")
 
-    def stack(rows):
+    def stack(rows, *, export=False):
         gather = SeismogramEnsemble()
         for key, value in dict(
             lat0=0.0,
@@ -45,7 +46,8 @@ def test_pwstack_normalizes_only_available_shifted_samples(tmp_path):
             gather.member.append(tr)
         gather.set_live()
         return pwstack_ensemble(
-            gather, shifts, mute, mute, 1, 0.0, 6.0, aperture, 2.0, 200.0, False, ""
+            gather, shifts, mute, mute, 1, 0.0, 6.0, aperture, 2.0, 200.0, False, "",
+            export_residual_psf_aperture=export,
         )
 
     rows = [
@@ -69,6 +71,19 @@ def test_pwstack_normalizes_only_available_shifted_samples(tmp_path):
         np.testing.assert_allclose(beam.data, [first, -2 * first, 0.5 * first], rtol=1e-14)
         assert (beam.t0, beam.dt, beam.npts) == (0.0, 1.0, 7)
         assert beam["pwstack_support"] == support
+
+    measured = stack(rows, export=True)
+    geometry = np.fromstring(measured["residual_psf_aperture"], sep=" ").reshape(-1, 2)
+    assert geometry.shape == (len(rows), 2)
+    for beam in measured.member:
+        mass = np.fromstring(beam["residual_psf_aperture"], sep=" ")
+        assert mass[0] > 0 and np.all(mass[-2:] == 0)
+    attach_residual_psf_weights(measured, (0.1, 0.45), floor=0.07)
+    assert not measured.is_defined("residual_psf_aperture")
+    for old, beam in zip(result.member, measured.member, strict=True):
+        np.testing.assert_array_equal(old.data, beam.data)
+        assert not beam.is_defined("residual_psf_aperture")
+        assert 0.07 <= beam["residual_psf_weight"] <= 1
 
     full = stack([(0.0, 0.0, 7, 17.0, True)])
     for beam in full.member:

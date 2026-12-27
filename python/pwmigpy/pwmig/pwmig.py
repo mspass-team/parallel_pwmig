@@ -29,6 +29,7 @@ from pwmigpy.ccore.pwmigcore import (
 )
 from pwmigpy.db.database import vmod1d_dbread_by_name, GCLdbread_by_name
 from pwmigpy.pwmig._diagnostics import _validate_migration_component
+from pwmigpy.pwmig._stack_mode import _WEIGHTING_KEYS, weighting_mode
 from pwmigpy.pwmig.sensitivity import _apply_ray_kernel
 from pwmigpy.utility.earthmodels import Velocity3DToSlowness
 
@@ -119,8 +120,8 @@ class worker_memory_estimator:
         Vs1d = vmod1d_dbread_by_name(db, Smodel1d_name)
         ray = RayPathSphere(Vs1d, u_nominal, zmax, tmax, dt, "t")
         n3 = ray.npts
-        # these grids use a 5 component vector.  DAta + domega and grt weight
-        nv = 5
+        matched = weighting_mode(pf) != "solid_angle"
+        nv = 6 if matched else 5
         npts_grid = n1 * n2 * n3 * nv
         coords_size = 3 * n1 * n2 * n3
         # return size in bytes
@@ -311,6 +312,9 @@ def _build_control_metadata(control):
 
     """
     result = Metadata()
+    weighting_mode(control)
+    for key in _WEIGHTING_KEYS:
+        result.put(key, control.is_defined(key) and control.get_bool(key))
     if control.is_defined("use_3d_velocity_model"):
         use_3d_vmodel = control.get_bool("use_3d_velocity_model")
     else:
@@ -1474,7 +1478,8 @@ def migrate_event(
         imggrid = GCLdbread_by_name(
             db, imgname, object_type="pwmig::gclgrid::GCLgrid3d"
         )
-        migrated_image = GCLvectorfield3d(imggrid, 5)
+        matched = weighting_mode(control) != "solid_angle"
+        migrated_image = GCLvectorfield3d(imggrid, 6 if matched else 5)
         del imggrid
         migrated_image.zero()
         migrated_image.name = output_image_name

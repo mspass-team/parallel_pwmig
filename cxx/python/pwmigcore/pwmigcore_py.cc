@@ -108,7 +108,8 @@ m.def("pwstack_ensemble",&pwstack_ensemble,"Run pwstack algorithm on a Seismogra
    py::arg("aperture_taper_length"),
    py::arg("centroid_cutoff"),
    py::arg("save_history"),
-   py::arg("algid")
+   py::arg("algid"),
+   py::arg("export_residual_psf_aperture")=false
  );
  py::class_<SlownessVectorMatrix>(m,"SlownessVectorMatrix",
       "Defines a grid parallel to the pseudostation GCLgrid to store slowness vectors at each grid position")

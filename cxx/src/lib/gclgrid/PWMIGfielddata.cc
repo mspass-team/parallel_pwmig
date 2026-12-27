@@ -8,8 +8,8 @@ using namespace mspass::utility;
 PWMIGfielddata::PWMIGfielddata() : GCLvectorfield3d(),elog()
 {};
 
-PWMIGfielddata::PWMIGfielddata(const pwmig::gclgrid::GCLgrid3d& g)
-  : GCLvectorfield3d(g,5),elog()
+PWMIGfielddata::PWMIGfielddata(const pwmig::gclgrid::GCLgrid3d& g, bool matched_normalization)
+  : GCLvectorfield3d(g,matched_normalization ? 6 : 5),elog()
 {};
 
 PWMIGfielddata::PWMIGfielddata(const PWMIGfielddata& parent)
@@ -27,8 +27,15 @@ PWMIGfielddata& PWMIGfielddata::operator=(const PWMIGfielddata& parent)
 };
 
 std::mutex elog_lock;
-void PWMIGfielddata::accumulate(const pwmig::pwmigcore::PWMIGmigrated_seismogram& d)
+void PWMIGfielddata::accumulate(const pwmig::pwmigcore::PWMIGmigrated_seismogram& d,
+                                double beam_weight)
 {
+  if (!(beam_weight>0.0 && beam_weight<=1.0))
+    throw MsPASSError("PWMIGfielddata::accumulate: beam weight must be in (0, 1]",
+                      ErrorSeverity::Invalid);
+  if (nv!=6 && beam_weight!=1.0)
+    throw MsPASSError("PWMIGfielddata::accumulate: nonunit beam weights require a matched field",
+                      ErrorSeverity::Invalid);
   if(d.live)
   {
     const auto i=d.ix1;
@@ -47,10 +54,17 @@ void PWMIGfielddata::accumulate(const pwmig::pwmigcore::PWMIGmigrated_seismogram
     size_t k,kk;
     for(k=0,kk=n3-1;k<n3;++k,--kk)
     {
-      for(size_t l=0;l<3;++l)
+      if (nv == 6)
       {
-        this->val[i][j][k][l]=d.migrated_data(l,kk)
-          *d.dweight[kk]*d.domega[kk];
+        const double weight=d.dweight[kk]*d.domega[kk]*beam_weight;
+        this->val[i][j][k][5]=weight;
+        for (size_t l=0;l<3;++l)
+          this->val[i][j][k][l]=d.migrated_data(l,kk)*weight;
+      }
+      else
+      {
+        for (size_t l=0;l<3;++l)
+          this->val[i][j][k][l]=d.migrated_data(l,kk)*d.dweight[kk]*d.domega[kk];
       }
       this->val[i][j][k][3]=d.domega[kk];
       this->val[i][j][k][4]=d.dweight[kk];

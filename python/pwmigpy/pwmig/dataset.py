@@ -8,6 +8,7 @@ Created on Thu Jan 15 07:58:26 2026
 from mspasspy.util.db_utils import MongoDBWorker
 from mspasspy.ccore.utility import AntelopePf
 from pwmigpy.pwmig.pwmig import migrate_event
+from pwmigpy.pwmig._stack_mode import weighting_mode
 from pwmigpy.pwmig.pwstack import pwstack
 from pwmigpy.db.database import GCLdbsave
 from mspasspy.util.seismic import print_metadata
@@ -77,7 +78,9 @@ def pwmig_dataset(
       in this directory.  If it does not exist it will be created.
       Default is "pwmigdata" which means "./pwmigdata".
     :param restart: boolean that when set True causes the function to
-      scan the database and edit the list of source ids to process.  As noted
+      scan the database for volumes with the same base field name, PW stack data
+      tag, and migration weighting mode. Older volumes missing this provenance
+      cannot be reused as checkpoints. As noted
       in the description paragraphs this is how checkpointing is implemented
       for this very compute and memory intensive process.   The default is
       False which cause the prefiltering to be bypassed.  If you rerun without
@@ -132,19 +135,22 @@ def pwmig_dataset(
     for doc in cursor:
         if idkey in doc:
             idset.add(doc[idkey])
+    run_identity = {
+        "source_collection": source_collection,
+        "pwmig_base_fieldname": base_fieldname,
+        "pwstack_data_tag": pwstack_data_tag,
+        "pwmig_weighting_mode": weighting_mode(pf),
+    }
     idlist = list(idset)  # list accepts a set in its constructor
     if restart:
         print("Running in restart mode:  checking for completed events")
-        completed = db.GCLfielddata.distinct(idkey)
-        print(
-            "Found ",
-            len(completed),
-            " documents in GCLfielddata that appear to be pwmig output",
-        )
-        newlist = list()
-        for tcid in idlist:
-            if tcid not in completed:
-                newlist.append(tcid)
+        completed = {
+            doc[idkey]
+            for doc in db.GCLfielddata.find(run_identity, {idkey: 1, "name": 1})
+            if idkey in doc and doc.get("name") == f"{base_fieldname}_{doc[idkey]}"
+        }
+        print("Completed matching events in GCLfielddata=", len(completed))
+        newlist = [sid for sid in idlist if sid not in completed]
         print("Size of original list of all event ids=", len(idlist))
         print("Size of edited list=", len(newlist))
         idlist = newlist
@@ -164,10 +170,10 @@ def pwmig_dataset(
             monitor_memory=monitor_memory,
         )
         if imagedata is not None:
-            auxdata = {"source_collection": source_collection, idkey: sid}
-            md = GCLdbsave(db, imagedata, dir=outdir, dfile=fieldname, auxdata=auxdata)
+            auxdata = {**run_identity, idkey: sid}
+            md = GCLdbsave(db, imagedata, dir=outdir, auxdata=auxdata)
             if verbose:
-                print("Document created for file=", fieldname)
+                print("Document created for file=", md["dfile"])
                 print_metadata(md)
 
 

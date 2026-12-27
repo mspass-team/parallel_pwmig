@@ -6,6 +6,7 @@ from numbers import Integral
 import numpy as np
 
 from ._diagnostics import _validate_migration_component
+from ._stack_mode import weighting_mode
 
 
 @dataclass(frozen=True)
@@ -314,7 +315,9 @@ def migrate_bands(
     including empty band sequences. Beams present in multiple bands must agree
     in clock at each pseudostation and residual slowness. Quadrature uses the
     same beams and migrated coverage as the signed component within its band.
-    Each band is normalized by its own solid angle above `solid_angle_cutoff`.
+    Each band uses its own native denominator where the solid angle exceeds
+    `solid_angle_cutoff`. With matched normalization or PSF weighting enabled,
+    the denominator includes GRT and, when enabled, the PSF factor.
     Returns one :class:`FrequencyStack` for the complete event. A component
     with invalid native ray diagnostics raises `MsPASSError`.
     """
@@ -359,9 +362,10 @@ def migrate_bands(
     elif any(signature != signatures[0] for signature in signatures[1:]):
         raise ValueError("band beam clocks or geometry differ")
 
+    matched = weighting_mode(control) != "solid_angle"
     numerators, coverages = [], []
     for index, sequence in enumerate(bands_to_run):
-        output = GCLvectorfield3d(output_grid, 5)
+        output = GCLvectorfield3d(output_grid, 6 if matched else 5)
         output.zero()
         band = bands[index % len(bands)]
         arm = "signed" if index < len(bands) else "quadrature"
@@ -383,15 +387,19 @@ def migrate_bands(
             output += component_image
         image = extract_data_array(output)
         angle = _real(image[..., 3], "native solid angle")
+        denominator = angle
+        if matched:
+            denominator = _real(image[..., 5], "native matched denominator")
+            denominator = np.where(angle > cutoff, denominator, 0)
         reference = index - len(bands) if per_band else 0
         if (not per_band and index > 0) or (per_band and index >= len(bands)):
-            if not np.array_equal(coverages[reference], angle):
+            if not np.array_equal(coverages[reference], denominator):
                 raise ValueError("native migrated band coverage differs")
         else:
-            coverages.append(angle)
+            coverages.append(denominator)
         numerators.append(image[..., int(component)].copy())
     coverage = np.stack(coverages[: len(bands)]) if per_band else coverages[0]
-    mask = coverage > cutoff
+    mask = coverage > (0.0 if matched else cutoff)
     supported = np.where(mask, coverage, 0)
     signed = np.where(mask, np.stack(numerators[: len(bands)]), 0)
     imag = (

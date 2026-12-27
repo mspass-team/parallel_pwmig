@@ -14,7 +14,7 @@ from pwmigpy.ccore.pwmigcore import (
 )
 from pwmigpy.db.database import GCLdbread, vmod1d_dbread_by_name, GCLdbread_by_name
 
-# from pwmigpy.ccore.seispp import VelocityModel_1d
+from pwmigpy.pwmig._stack_mode import _WEIGHTING_KEYS, weighting_mode
 
 
 def _print_default_used_message(key, defval):
@@ -40,6 +40,9 @@ def _build_control_metadata(control):
 
     """
     result = Metadata()
+    weighting_mode(control)
+    for key in _WEIGHTING_KEYS:
+        result.put(key, control.is_defined(key) and control.get_bool(key))
     if control.is_defined("use_3d_velocity_model"):
         use_3d_vmodel = control.get_bool("use_3d_velocity_model")
     else:
@@ -272,7 +275,8 @@ def migrate_event(db, source_id, pf, collection="GCLfielddata"):
     # is only used in this function
     imgname = pf.get_string("stack_grid_name")
     imggrid = GCLdbread_by_name(db, imgname, object_type="pwmig::gclgrid::GCLgrid3d")
-    migrated_image = GCLvectorfield3d(imggrid, 5)
+    matched = weighting_mode(control) != "solid_angle"
+    migrated_image = GCLvectorfield3d(imggrid, 6 if matched else 5)
     del imggrid
     migrated_image.zero()
 

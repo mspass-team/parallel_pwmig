@@ -1,6 +1,9 @@
 # these are loaded as the control dictionary in pwmig
 use_3d_velocity_model false
 use_grt_weights true
+use_matched_stack_normalization false
+use_residual_psf_weighting false
+use_station_plane_decomposition false
 stack_only false
 border_padding	10
 depth_padding_multiplier 1.2

@@ -43,6 +43,16 @@ PWMIGfielddata migrate_component_impl(ThreeComponentEnsemble& d,
   if(nmembers==0)
       return PWMIGfielddata();
   double tmax,zmax,dt;
+  const bool psf = control.is_defined("use_residual_psf_weighting") &&
+    control.get_bool("use_residual_psf_weighting");
+  const bool station_plane = control.is_defined("use_station_plane_decomposition") &&
+    control.get_bool("use_station_plane_decomposition");
+  if (psf && station_plane)
+    throw MsPASSError("Station-plane decomposition and scalar PSF weighting are mutually exclusive",
+                      ErrorSeverity::Invalid);
+  const bool matched = station_plane || psf ||
+    (control.is_defined("use_matched_stack_normalization") &&
+      control.get_bool("use_matched_stack_normalization"));
   const double VPVSmax(2.0);
   zmax=control.get_double("maximum_depth");
   tmax=control.get_double("maximum_time_lag");
@@ -56,6 +66,17 @@ PWMIGfielddata migrate_component_impl(ThreeComponentEnsemble& d,
   for(const auto& beam : d.member)
   {
     if(beam.dead()) continue;
+    const bool decomposed = beam.is_defined("station_plane_damping");
+    if (station_plane != decomposed)
+      throw MsPASSError("Station-plane migration mode must match the preprocessing of all live beams",
+                        ErrorSeverity::Invalid);
+    if (decomposed)
+    {
+      const double damping=beam.get_double("station_plane_damping");
+      if (!std::isfinite(damping) || damping<=0.0 || beam.is_defined("residual_psf_weight"))
+        throw MsPASSError("Invalid or conflicting station-plane preprocessing metadata",
+                          ErrorSeverity::Invalid);
+    }
     const auto value=beam_residual(beam);
     if(found_live && value!=residual)
       throw MsPASSError(
@@ -90,7 +111,7 @@ PWMIGfielddata migrate_component_impl(ThreeComponentEnsemble& d,
       }
     raygrid.reset(Build_GCLraygrid(parent,scattered,Vs1d,zmax,VPVSmax*tmax,dt*VPVSmax));
   }
-  PWMIGfielddata pwdgrid(*raygrid);
+  PWMIGfielddata pwdgrid(*raygrid, matched);
   //omp_set_num_threads(8);
   //#pragma omp parallel for
   for(int m=0;m<nmembers;++m)
@@ -98,8 +119,15 @@ PWMIGfielddata migrate_component_impl(ThreeComponentEnsemble& d,
     // Keep the legacy base-phase correction tied to incident slowness.
     // The S beam follows the displaced ray grid above.
     auto beam=d.member[m];
+    double beam_weight = 1.0;
     if(beam.live())
     {
+      if (psf)
+      {
+        beam_weight = beam.get_double("residual_psf_weight");
+        if (!(beam_weight > 0.0 && beam_weight <= 1.0))
+          throw MsPASSError("residual_psf_weight must be in (0, 1]", ErrorSeverity::Invalid);
+      }
       const auto i=beam.get_int("ix1"), j=beam.get_int("ix2");
       if(i<0 || i>=parent.n1 || j<0 || j>=parent.n2)
         throw MsPASSError("migrate_component: beam pseudostation index is outside the parent grid",
@@ -120,7 +148,7 @@ PWMIGfielddata migrate_component_impl(ThreeComponentEnsemble& d,
       dout = migrate_one_seismogram(beam, parent, *raygrid, TPgrid,
                                      Us3d, Vp1d, Vs1d, control);
     }
-    pwdgrid.accumulate(dout);
+    pwdgrid.accumulate(dout, beam_weight);
   }
   return pwdgrid;
 }

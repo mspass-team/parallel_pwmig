@@ -284,8 +284,10 @@ def normalize_by_solid_angle(imagevolume, cutoff) -> tuple:
     scattering angles covered in each cell.   That is essential or the
     data from different events will not be balanced nor represent anything
     close to true relative (within the 3d volume that is) amplitudes.
-    The solid angle sum is accumulated in each GCLvectorfield3d as component
-    3 of the vector in each cell.   We normalize each cell by 1/solid angle.
+    Component 3 of each GCLvectorfield3d stores the solid-angle coverage.
+    Where the optional component 5 is present, use that matched weight
+    as the denominator while applying the cutoff to the solid-angle coverage.
+    Five-component grids use the solid angle as the denominator.
     The "cutoff" argument, however, sets the smallest solid angle allowed.
     cells with limited azimuthal coverage (small solid angle coverage)
     will give misleading results and experience has shown discarding data
@@ -303,13 +305,23 @@ def normalize_by_solid_angle(imagevolume, cutoff) -> tuple:
 
     :return:  tuple with 0 containing the normalized content of imagevolume
     with the vector size reduced from 5 to 3.   component 1 is a
-    numpy masked array of the weights (1/sum(omega)) values for each
-    cell.  The masked array has masked cells (less than cutoff value for
+    numpy masked array of reciprocal denominator values for each cell.  The masked array has masked cells (less than cutoff value for
     omega) zeroed.  Corresponding cells have the vectors in that cell
     zeroed on the return in component 0.
     """
     image = imagevolume[:, :, :, 0:3].copy()
     omega = imagevolume[:, :, :, 3].copy()
+    if imagevolume.shape[-1] == 6:
+        denominator = imagevolume[..., 5]
+        valid = (
+            np.isfinite(omega) & (omega > 0) & (omega >= cutoff)
+            & np.isfinite(denominator) & (denominator > 0)
+            & np.isfinite(image).all(axis=-1)
+        )
+        inverse = np.divide(1.0, denominator, out=np.zeros_like(denominator), where=valid)
+        normalized = np.zeros_like(image)
+        np.divide(image, denominator[..., None], out=normalized, where=valid[..., None])
+        return normalized, np.ma.array(inverse, mask=~valid)
     # TODO:  something in pwmig is causing NaNs in output - we need to fix that
     # this is a workaround until that is resolved
     # debugging shows that if one of the 3 components is NaN they all are so use this construct
@@ -373,7 +385,14 @@ def stack_data(imagelist, cutoff, clip_level, weights=None, verbose=False):
     else:
         weighted_stack = False
 
-    [N1, N2, N3, NV] = imagelist[0].shape
+    if len(imagelist) == 0:
+        raise ValueError("stack_data requires at least one migrated image")
+    shape = imagelist[0].shape
+    if len(shape) != 4 or shape[-1] not in (5, 6):
+        raise ValueError("Migrated images must have five or six components")
+    if any(image.shape != shape for image in imagelist):
+        raise ValueError("Migrated images must match in size and component count")
+    [N1, N2, N3, NV] = shape
     sum_images = np.zeros(shape=[N1, N2, N3, 3])
     sumwts = np.zeros(shape=[N1, N2, N3])
     if verbose:
@@ -607,6 +626,7 @@ def gridstacker(
     # large memory model - may want to convert to dask array to reduce memory footprint
     count = 0
     arraylist = list()
+    weighting_mode = None
     if require_weights:
         xref = list()
     for doc in doclist_or_cursor:
@@ -625,21 +645,27 @@ def gridstacker(
         data_array = extract_data_array(fdata)
         if verbose:
             print("Largest value in array=", np.max(data_array))
+        if data_array.ndim != 4 or data_array.shape[-1] not in (5, 6):
+            raise ValueError("Migrated images must have five or six components")
         if count == 0:
             mastergrid = GCLgrid3d(fdata)
         else:
-            if (
-                (fdata.n1 != mastergrid.n1)
-                or fdata.n2 != (mastergrid.n2)
-                or (fdata.n3 != mastergrid.n3)
-            ):
-                message = "Size mismatch of inputs from doclist - check query that generated list and try again"
-                raise RuntimeError(message)
+            if data_array.shape[-1] != arraylist[0].shape[-1]:
+                raise ValueError("Cannot stack migrated images with different component counts")
+            if not mastergrid.same_coordinates(fdata):
+                raise ValueError("Cannot stack migrated images with different grid coordinates")
+        mode = doc.get("pwmig_weighting_mode")
+        if mode is not None:
+            if weighting_mode is not None and mode != weighting_mode:
+                raise ValueError("Cannot stack migrated images with different weighting modes")
+            weighting_mode = mode
         arraylist.append(data_array)
         if verbose:
             print(f"{count} grids loaded")
             report_memory_use()
         count += 1
+    if count == 0:
+        raise ValueError("gridstacker requires at least one migrated image")
     if require_weights:
         if "azimuth_weighting" in methods:
             azwts = azimuth_weights(db, xref, control.azwt_power, control.azwt_floor)

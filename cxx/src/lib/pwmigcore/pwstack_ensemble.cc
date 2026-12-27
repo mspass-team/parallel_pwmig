@@ -252,7 +252,8 @@ LoggingEnsemble<Seismogram> pwstack_ensemble(LoggingEnsemble<Seismogram>& indata
          const double aperture_taper_length,
           const double centroid_cutoff,
             const bool save_history,
-             const string algid)
+             const string algid,
+              bool export_residual_psf_aperture)
 {
     const string base_error("pwstack_ensemble:  ");
     const string algname("pwstack");
@@ -515,6 +516,25 @@ LoggingEnsemble<Seismogram> pwstack_ensemble(LoggingEnsemble<Seismogram>& indata
     It will do nothing if the aperture is constant for all lags */
     taper_weights_array(weights,use_this_sta,dt,aperture_taper_length);
 
+    std::vector<int> first_sample, last_sample;
+    if (export_residual_psf_aperture)
+    {
+        std::ostringstream geometry;
+        geometry.imbue(std::locale::classic());
+        geometry << std::setprecision(std::numeric_limits<double>::max_digits10);
+        for (int station=0; station<nsta; ++station)
+        {
+            // Dead receivers need zero aperture weight and finite placeholder coordinates.
+            if (use_this_sta[station])
+                geometry << deast[station] << ' ' << dnorth[station] << ' ';
+            else
+                geometry << "0 0 ";
+        }
+        ensout.put("residual_psf_aperture",geometry.str());
+        first_sample.resize(nsta);
+        last_sample.resize(nsta);
+    }
+
     int iu,ju,gridid;
     double ux,uy,dux,duy;
     /* This is standard thing done for efficiency on vector containers. */
@@ -527,6 +547,9 @@ LoggingEnsemble<Seismogram> pwstack_ensemble(LoggingEnsemble<Seismogram>& indata
         {
             stack.zero();
             std::fill(stack_weight.begin(), stack_weight.end(), 0.0);
+
+            if (export_residual_psf_aperture)
+                std::fill(last_sample.begin(),last_sample.end(),0);
 
             /* The input gather is assumed prealigned with the slowness
             vector defined by ux0,uy0.  We use relative moveouts
@@ -553,6 +576,11 @@ LoggingEnsemble<Seismogram> pwstack_ensemble(LoggingEnsemble<Seismogram>& indata
                 const auto input_start = static_cast<size_t>(std::max(0.0, offset));
                 const auto output_start = static_cast<int>(std::max(0.0, -offset));
                 const int count = std::min<size_t>(nsin-input_start, nsout-output_start);
+                if (export_residual_psf_aperture)
+                {
+                    first_sample[i]=output_start;
+                    last_sample[i]=output_start+count;
+                }
                 for (int n=0; n<count; ++n)
                 {
                     const int out = output_start+n;
@@ -579,6 +607,21 @@ LoggingEnsemble<Seismogram> pwstack_ensemble(LoggingEnsemble<Seismogram>& indata
             auto& stackout = ensout.member.back();
             stackout.Metadata::operator=(indata);
             stackout.erase("pwstack_support");
+            if (export_residual_psf_aperture && supported>0)
+            {
+                std::ostringstream effective_aperture;
+                effective_aperture.imbue(std::locale::classic());
+                effective_aperture << std::setprecision(std::numeric_limits<double>::max_digits10);
+                for (int station=0; station<nsta; ++station)
+                {
+                    double mass=0.0;
+                    if (last_sample[station]>0)
+                        for (int n=first_sample[station]; n<last_sample[station]; ++n)
+                            mass+=weights(station,n)/std::max(stack_weight[n],WEIGHT_MINIMUM);
+                    effective_aperture << mass << ' ';
+                }
+                stackout.put("residual_psf_aperture",effective_aperture.str());
+            }
             if (supported>0 && supported<nsout)
             {
                 std::ostringstream runs;

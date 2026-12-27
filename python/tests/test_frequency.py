@@ -119,6 +119,14 @@ def test_frequency_native_radial_parity_and_clock_guard():
     np.testing.assert_array_equal(covered.weight[0], weight)
     np.testing.assert_array_equal(covered.numerator[0], signed)
     assert not covered.weight[1].any() and np.isnan(covered.images().signed[1]).all()
+    cfg["use_matched_stack_normalization"] = True
+    matched = migrate_bands(components, *geometry, event_id="matched", grid_id="fixture")
+    direct = GCLvectorfield3d(grid, 6)
+    direct.zero()
+    direct += migrate_component(components["positive"][0], *geometry[:-1])
+    np.testing.assert_array_equal(matched.weight, extract_data_array(direct)[..., 5])
+    assert np.any(matched.weight > 0)
+    cfg["use_matched_stack_normalization"] = False
     # Identical failures would pass the shared-coverage check, so reject
     # native diagnostics even when the failed bands have equal coverage.
     padding = cfg["border_padding"]
