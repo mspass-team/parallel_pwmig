@@ -1,5 +1,7 @@
+#include "pwmig/gclgrid/remap_weights_private.h"
 #include "beam_geometry.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <locale>
@@ -230,17 +232,7 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
    * Note the ugly border pad construct necessary to account for padding
    * efficiently - avoids a lookup */
   Geographic_point rTP_gp=fetch_TP_point_at_base(TPgrid,i+border_pad,j+border_pad);
-  /* This is how the slowness vector was set in original pwmig.  Here we pass
-  u0 as an arg */
-  //SlownessVector u0=svm0(i,j);
-  /* This modification was required for parallel processing in revision
-  Sept 2021.   The reason is that the lookup method was superceded by
-  a parallel_lookup that required the caller to manage the current
-  position index of the direction set iteration.   The old library
-  maintained that only with internal, private attributes.  That was found to
-  NOT be thread safe.  So, we use parallel_lookup.  Note in this loop
-  that that happens twice - once in the compute_unit_normal_P function
-  and in the direct call to parallel_lookup. */
+  // Keep all lookup state local to the ray.
   std::vector<int> lookup_origin;
 	lookup_origin = TPgrid.get_lookup_origin();
 	int ix1_0, ix2_0, ix3_0;
@@ -249,14 +241,6 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
 	ix3_0 = lookup_origin[2];
   for(k=0,kk=raygrid.n3-1;k<raygrid.n3;++k,--kk)
   {
-    vector<double>nu;
-    double vp;
-    /* This is needed below to compute p*delta term */
-    Geographic_point x_gp,rxTP_gp0;
-    x_gp=raygrid.geo_coordinates(i,j,kk);
-
-    /* This section used to be a procedure.  Inlined for
-    speed during a cleanup June 2012 */
     // Use the same origin as an independent point query. In a curved
     // grid the fast cell search can otherwise depend on the previous
     // S sample (and hence the step size and direction of traversal).
@@ -265,42 +249,60 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
       ix2_0 = lookup_origin[1];
       ix3_0 = lookup_origin[2];
     }
+    const Cartesian_point point(
+      raygrid.x1[i][j][kk], raygrid.x2[i][j][kk], raygrid.x3[i][j][kk]);
     const int error_lookup = TPgrid.parallel_lookup(
-      raygrid.x1[i][j][kk], raygrid.x2[i][j][kk], raygrid.x3[i][j][kk],
-      ix1_0, ix2_0, ix3_0);
-    if (error_lookup != 0)
+      point.x1, point.x2, point.x3, ix1_0, ix2_0, ix3_0);
+    // Keep the native lookup seed separate from the verified cell. Warm
+    // starting the tolerant bottom-clock search remains independent of
+    // the exact interpolation and cannot change which point is sampled.
+    int pi=ix1_0, pj=ix2_0, pk=ix3_0;
+    std::array<double, 8> weights;
+    if (error_lookup!=0 || !find_remap_weights(TPgrid, point, pi,pj,pk,weights))
     {
       stringstream ss;
       ss << "P travel-time grid lookup failed at ray index " << k
-         << " (status " << error_lookup << ") for slowness grid "
+         << " (lookup status " << error_lookup << ", no containing cell) for slowness grid "
          << gridid << ", grid position (" << i << ", " << j << ")";
       result.elog.log_error(algname, ss.str(), ErrorSeverity::Invalid);
       return result;
     }
-    const double Tpx = TPgrid.parallel_interpolate(
-      raygrid.x1[i][j][kk], raygrid.x2[i][j][kk], raygrid.x3[i][j][kk],
-      ix1_0, ix2_0, ix3_0);
-    int normal_i = ix1_0, normal_j = ix2_0, normal_k = ix3_0;
-    nu = compute_unit_normal_P(TPgrid,raygrid.x1[i][j][kk],
-      raygrid.x2[i][j][kk], raygrid.x3[i][j][kk],normal_i,normal_j,normal_k);
-    // The transformation consumes the surface-to-bottom path order.
-    for(auto l=0;l<3;++l) nup(l,k)=nu[l];
-    // zP and gradTp are computed in reverse order
-    zP[k]=raygrid.depth(i,j,kk);
-    vp=Vp1d.getv(zP[k]);
-    for(auto l=0;l<3;++l) gradTp(l,k)=nu[l]/vp;
-    // Arrival times at the surface already include the lateral phase.
-    // Adding a second phase shift at the base would count it twice.
-    double tdelta = 0.0;
-    if (!receiver_timed) {
-      try {
-        rxTP_gp0 = get_gp_base_TPx(TPgrid, x_gp, ix1_0, ix2_0, ix3_0);
-        tdelta = compute_delta_p_term(rxTP_gp0, rTP_gp, incident);
-      } catch (const MsPASSError& serr) {
-        result.elog.log_error(serr);
-        return result;
+    double Tpx=0.0;
+    for (int c=0; c<8; ++c)
+      Tpx += weights[c]*TPgrid.val[pi+(c&1)][pj+((c>>1)&1)][pk+(c>>2)];
+    // The ray-tube coordinates of the scalar sample also interpolate its
+    // four upward tangents and identify its crossing of the base surface.
+    std::array<double, 3> tangent{}, base{};
+    for (int c=0; c<4; ++c)
+    {
+      const int a=pi+(c&1), b=pj+(c>>1);
+      const double w=weights[c]+weights[c+4];
+      tangent[0] += w*(TPgrid.x1[a][b][pk+1]-TPgrid.x1[a][b][pk]);
+      tangent[1] += w*(TPgrid.x2[a][b][pk+1]-TPgrid.x2[a][b][pk]);
+      tangent[2] += w*(TPgrid.x3[a][b][pk+1]-TPgrid.x3[a][b][pk]);
+      if (!receiver_timed)
+      {
+        base[0] += w*TPgrid.x1[a][b][0];
+        base[1] += w*TPgrid.x2[a][b][0];
+        base[2] += w*TPgrid.x3[a][b][0];
       }
     }
+    const double norm=std::hypot(tangent[0],tangent[1],tangent[2]);
+    if (!std::isfinite(Tpx) || !std::isfinite(norm) || norm<=0.0)
+    {
+      result.elog.log_error(algname, "Invalid local P time or ray tangent",
+                            ErrorSeverity::Invalid);
+      return result;
+    }
+    zP[k]=raygrid.depth(i,j,kk);
+    const double vp=Vp1d.getv(zP[k]);
+    for (int l=0; l<3; ++l)
+    {
+      nup(l,k)=tangent[l]/norm;
+      gradTp(l,k)=nup(l,k)/vp;
+    }
+    const double tdelta=receiver_timed ? 0.0 : compute_delta_p_term(
+      TPgrid.ctog(base[0],base[1],base[2]),rTP_gp,incident);
     SPtime[k] = Tpx + Stime[k] + tdelta - Tpr;
   }
 

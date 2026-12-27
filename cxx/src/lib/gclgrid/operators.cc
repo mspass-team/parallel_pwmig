@@ -1,3 +1,4 @@
+#include "pwmig/gclgrid/remap_weights_private.h"
 #include <algorithm>
 #include <array>
 #include <limits>
@@ -634,25 +635,28 @@ bool remap_weights(const GCLgrid3d& grid, const Cartesian_point& point,
   return false;
 }
 
+}
+
 bool find_remap_weights(const GCLgrid3d& grid, const Cartesian_point& point,
                         int& i, int& j, int& k, RemapWeights& weights)
 {
   if (remap_weights(grid, point, i, j, k, weights))
     return true;
-  // Neighbors sharing a face, edge or vertex can own points which the
-  // tolerant lookup assigned to the reported cell.
-  for (int a=std::max(0,i-1); a<=std::min(grid.n1-2,i+1); ++a)
-    for (int b=std::max(0,j-1); b<=std::min(grid.n2-2,j+1); ++b)
-      for (int c=std::max(0,k-1); c<=std::min(grid.n3-2,k+1); ++c)
-        if ((a!=i || b!=j || c!=k) && remap_weights(grid, point, a,b,c,weights))
-        {
-          i=a;
-          j=b;
-          k=c;
-          return true;
-        }
+  // Search each bounded shell only after the closer cells fail.
+  // Fast lookup can leave the true cell two indices away near a face.
+  for (int radius : {1,2})
+    for (int a=std::max(0,i-radius); a<=std::min(grid.n1-2,i+radius); ++a)
+      for (int b=std::max(0,j-radius); b<=std::min(grid.n2-2,j+radius); ++b)
+        for (int c=std::max(0,k-radius); c<=std::min(grid.n3-2,k+radius); ++c)
+          if (std::max({std::abs(a-i),std::abs(b-j),std::abs(c-k)})==radius
+              && remap_weights(grid, point, a,b,c,weights))
+          {
+            i=a;
+            j=b;
+            k=c;
+            return true;
+          }
   return false;
-}
 }
 
 GCLvectorfield3d& GCLvectorfield3d::operator+=(const GCLvectorfield3d& g)

@@ -33,16 +33,16 @@ def beams(data):
     return ensemble
 
 
-def ray_fixture(incident, outgoing, dt=0.45):
+def ray_fixture(incident, outgoing, dt=0.45, depth=760.0):
     parent, pg, _, vp, vs, cfg = geometry_for_ray(*incident)
-    cfg["maximum_depth"] = 760.0
+    cfg["maximum_depth"] = depth
     cfg["maximum_time_lag"] = 130.0
     cfg["data_sample_interval"] = dt / 2
     s = Build_GCLraygrid(
         parent,
         slowness_matrix(np.broadcast_to(outgoing, (5, 5, 2))),
         vs,
-        760.0,
+        depth,
         260.0,
         dt,
     )
@@ -96,13 +96,20 @@ def test_solid_angle_bundle_is_centered_on_the_outgoing_s_slowness():
 
 @pytest.mark.parametrize("dt", [0.45, 0.90])
 def test_nearly_vertical_receiver_rotation_is_independent_of_ray_step(dt):
+    # This test checks the surface rotation. A 760 km nearly vertical S
+    # ray extends beneath the incident P ray lattice at this slowness.
     incident = np.array([0.0, 0.06])
     outgoing = np.array([1e-5, 0.0])
-    parent, _, s, vp, vs, cfg, timed = ray_fixture(incident, outgoing, dt)
+    parent, _, s, vp, vs, cfg, timed = ray_fixture(incident, outgoing, dt, depth=710.0)
     cfg["stack_only"] = True
     data = seismogram(*incident, np.ones(2501))
     data.data = dmatrix(np.tile([[1.0], [0.0], [0.0]], (1, 2501)))
     data["dux"], data["duy"] = map(float, outgoing - incident)
+    _, _, long_s, _, _, long_cfg, long_clock = ray_fixture(incident, outgoing, dt)
+    long_cfg["stack_only"] = True
+    outside = long_clock.migrate(data, parent, long_s, GCLscalarfield3d(), vp, vs, long_cfg)
+    assert not outside.live
+    assert any("no containing cell" in row.message for row in outside.elog.get_error_log())
     out = timed.migrate(data, parent, s, GCLscalarfield3d(), vp, vs, cfg)
     assert out.live
     # An eastward horizontal displacement is radial for this S ray.  The
@@ -110,7 +117,7 @@ def test_nearly_vertical_receiver_rotation_is_independent_of_ray_step(dt):
     # Compare with a very slightly more inclined S ray above the old
     # first-step geographic-distance threshold at both sampled steps.
     outgoing_wider = np.array([2e-4, 0.0])
-    other = ray_fixture(incident, outgoing_wider, dt)
+    other = ray_fixture(incident, outgoing_wider, dt, depth=710.0)
     parent, _, s, vp, vs, cfg, timed = other
     cfg["stack_only"] = True
     data["dux"], data["duy"] = map(float, outgoing_wider - incident)

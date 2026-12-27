@@ -57,3 +57,26 @@ compare path coverage between runs. The new convention changes the P
 time reference only. Finite aperture, noncentral slowness branches,
 velocity error, and RF processing can all affect image peaks. Validate
 with independent synthetic controls before assigning an absolute depth.
+
+## Interpolation inside a ray tube
+
+At each S-ray sample, migration checks whether the point lies inside
+a three-dimensional cell of the incident P grid. The initial grid lookup
+gives a candidate. The code inverts the trilinear map of the eight
+physical corners and searches neighboring cells when the first candidate
+does not contain the point. The same coordinates determine the interpolated
+P time, the local upward P tangent and, for bottom timing, the phase
+reference at the base of the ray tube. Receiver timing already includes
+the lateral phase.
+
+A ray that leaves the incident lattice produces an invalid-path diagnostic.
+Increase the padding or reduce the requested depth only after checking
+where the S ray leaves the incident grid. Removing a depth sample from
+the plot does not change the path traced by the operator.
+
+A numerical check used 1,200 sample and clock combinations near d410
+and d660, with two incidence directions and four residual-slowness
+vectors including the central beam. Interpolated P times agreed with an
+independent inversion of the eight-corner map to within 0.1 nanosecond.
+This measures interpolation on the same grid. Uncertainty in the
+velocity model and finite-aperture imaging still affect physical depth.
