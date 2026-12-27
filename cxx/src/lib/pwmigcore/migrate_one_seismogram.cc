@@ -239,6 +239,8 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
 	ix1_0 = lookup_origin[0];
 	ix2_0 = lookup_origin[1];
 	ix3_0 = lookup_origin[2];
+  std::array<int, 3> previous_cell{};
+  bool have_previous_cell=false;
   for(k=0,kk=raygrid.n3-1;k<raygrid.n3;++k,--kk)
   {
     // Use the same origin as an independent point query. In a curved
@@ -251,14 +253,44 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
     }
     const Cartesian_point point(
       raygrid.x1[i][j][kk], raygrid.x2[i][j][kk], raygrid.x3[i][j][kk]);
-    const int error_lookup = TPgrid.parallel_lookup(
-      point.x1, point.x2, point.x3, ix1_0, ix2_0, ix3_0);
-    // Keep the native lookup seed separate from the verified cell. Warm
-    // starting the tolerant bottom-clock search remains independent of
-    // the exact interpolation and cannot change which point is sampled.
-    int pi=ix1_0, pj=ix2_0, pk=ix3_0;
+    // The lookup indices can depend on the previous bottom-clock sample.
+    // A retry from the independent origin can provide a better candidate,
+    // but both attempts must verify the same physical point in a true cell.
+    int error_lookup=0, pi=0, pj=0, pk=0;
     std::array<double, 8> weights;
-    if (error_lookup!=0 || !find_remap_weights(TPgrid, point, pi,pj,pk,weights))
+    const auto locate = [&]()
+    {
+      error_lookup=TPgrid.parallel_lookup(
+        point.x1, point.x2, point.x3, ix1_0, ix2_0, ix3_0);
+      pi=ix1_0;
+      pj=ix2_0;
+      pk=ix3_0;
+      return error_lookup==0 && find_remap_weights(TPgrid, point, pi,pj,pk,weights);
+    };
+    bool contained=locate();
+    if (!contained && have_previous_cell)
+    {
+      // Adjacent S samples are normally close in the P ray lattice.
+      // Retry only with a previously verified cell on this same S ray.
+      pi=previous_cell[0];
+      pj=previous_cell[1];
+      pk=previous_cell[2];
+      contained=find_remap_weights(TPgrid, point, pi,pj,pk,weights);
+      if (contained && !receiver_timed)
+      {
+        ix1_0=pi;
+        ix2_0=pj;
+        ix3_0=pk;
+      }
+    }
+    if (!contained && !receiver_timed)
+    {
+      ix1_0=lookup_origin[0];
+      ix2_0=lookup_origin[1];
+      ix3_0=lookup_origin[2];
+      contained=locate();
+    }
+    if (!contained)
     {
       stringstream ss;
       ss << "P travel-time grid lookup failed at ray index " << k
@@ -267,6 +299,8 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
       result.elog.log_error(algname, ss.str(), ErrorSeverity::Invalid);
       return result;
     }
+    previous_cell={pi,pj,pk};
+    have_previous_cell=true;
     double Tpx=0.0;
     for (int c=0; c<8; ++c)
       Tpx += weights[c]*TPgrid.val[pi+(c&1)][pj+((c>>1)&1)][pk+(c>>2)];

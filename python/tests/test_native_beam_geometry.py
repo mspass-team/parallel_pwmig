@@ -21,6 +21,7 @@ from pwmigpy.ccore.pwmigcore import (
 from test_incident_slowness import (
     LOCATION,
     geometry_for_ray,
+    incident_grid,
     seismogram,
     slowness_matrix,
 )
@@ -236,3 +237,23 @@ def test_migration_masks_unrecorded_lags(receiver_timed, stack_only, smooth):
 
     short["pwstack_support"] = f"{start:.17g} {end:.17g} {first:.17g} {last:.17g}"
     assert not migrate(short).live
+
+
+def test_receiver_lookup_recovers_cell_along_continuously_supported_ray():
+    # The fast lookup misses the containing cell near the end of this S ray.
+    ux, uy = 0.04, 0.03
+    parent, _, _, vp, vs, cfg = geometry_for_ray(ux, uy)
+    x, y = np.indices((5, 5)) - 2
+    incident = np.stack((ux + 0.004 * x, uy + 0.004 * y), axis=-1)
+    delta = np.array([-0.02, 0.02])
+    pg = incident_grid(parent, 5, vp, incident)
+    timed = ReceiverTimedPGrid(pg, np.zeros((pg.n1, pg.n2)))
+    sg = Build_GCLraygrid(parent, slowness_matrix(incident + delta), vs, 690.0, 260.0, 0.9)
+    cfg["border_padding"] = 5
+    cfg["stack_only"] = True
+    beam = seismogram(ux, uy, np.ones(2501))
+    beam["dux"], beam["duy"] = map(float, delta)
+    image = timed.migrate(beam, parent, sg, GCLscalarfield3d(), vp, vs, cfg)
+    errors = [entry.message for entry in image.elog.get_error_log()]
+    assert image.live and not errors, errors
+    assert np.asarray(image.domega).all()
