@@ -17,6 +17,42 @@ without added noise.
 
 ![True and reconstructed relief on a shared depth-change scale](relief.png)
 
+## Cross sections for every map
+
+Read each row across in the same order as the maps. The solid A–A′ and
+dashed B–B′ lines in the first column mark the cuts for all six columns.
+The cuts follow the nearest grid lines to the prescribed anomaly centers.
+They intersect near (−240, +160) km for d410 and (+240, −160) km for d660
+in east and north coordinates. The crosses on the maps mark the exact
+model centers. The cuts were fixed independently of the recovered peaks.
+
+![A–A′ along 11 east–west grid nodes for both solvers, both horizons and all five estimates](sections_ew.png)
+
+![B–B′ along seven south–north grid nodes for both solvers, both horizons and all five estimates](sections_ns.png)
+
+Depth increases downward over a 25 km interval in every panel. Black
+shows the true depth. Purple connects estimates at supported grid nodes.
+Blue marks estimates that are too shallow and orange marks those that
+are too deep. Horizontal dotted lines mark the flat interfaces. Vertical
+dashes locate the crossing with the other cut. Each depth is the reference
+depth plus the estimated displacement relative to the paired flat control.
+The two numbers beneath each estimate are the **RMSE and mean depth
+error along that cut**, in km. A positive mean indicates a deep bias.
+
+The two cuts change the ranking at d660. The signed FK–Fresnel estimate
+tracks the east–west crest closely but places much of the north–south
+profile too deep. The PSF fit has a smaller error on the north–south
+line in both simulations. These cuts sample different ground and have
+different lengths. They cannot isolate the effect of illumination alone.
+
+| d660 section RMSE in km, east–west / north–south | DGRtm | SPECFEM3D |
+|---|---:|---:|
+| PSF-calibrated rays | 0.82 / 0.92 | 1.05 / 1.17 |
+| Signed FK–Fresnel | 0.50 / 2.54 | 0.59 / 2.16 |
+| 3-D elastic adjoint | 1.32 / 1.52 | 1.09 / 1.24 |
+
+[All 40 section scores](section_metrics.csv) · [Coordinates and relief at every node](grid.csv)
+
 ## Recovered relief
 
 Errors are unweighted RMS differences in km over the same 83 map locations.
@@ -53,19 +89,24 @@ shallow on DGRtm and 7.25 and 6.75 km shallow on SPECFEM3D. Registration
 uses the whole signed lobe to measure the change relative to that flat
 profile.
 
-## Signed depth sections
+## Native signed image sections
 
-![Depth versus distance over two interfaces, with signed amplitude profiles](amplitudes.png)
+![A–A′ east–west signed ray images and depth profiles at the crossing](amplitudes.png)
+
+![B–B′ north–south signed ray images and depth profiles at the crossing](amplitudes_ns.png)
 
 The color panels show the signed image at its **native depth** before
 registration. They sum the two directional numerators and weights
-separately before division. Every column uses the same linear amplitude
-scale. There is no trace-by-trace normalization, gain adjustment or sign
-flip. Depth increases downward. The upper and lower cuts follow the
-nearest grid rows to N = +160 and −160 km, respectively. The grid is
-spaced about 80 km east–west and 5 km in depth. Solid lines mark the true
-interfaces. The profiles at the dashed lines show the main lobe and
-its neighbors at their original depths.
+separately before division. Both figures use the same linear amplitude
+scale from −1.4 to +1.4 × 10⁻⁶, with no trace normalization, gain adjustment
+or sign flip. Depth increases downward. A–A′ spans about 800 km and
+B–B′ spans about 480 km, with approximately 80 km between horizontal
+image nodes and 5 km between depth samples. Solid lines mark the
+true interfaces. The profiles at the dashed lines show the main lobe
+and its neighbors at their original depths. At each intersection all 41
+depth samples in each profile agree exactly between the two exports.
+
+[East–west amplitudes](amplitudes.csv) · [North–south amplitudes](amplitudes_ns.csv)
 
 The reference depths in the next figure have the estimated displacements
 added back. The PSF fit and both signed inversions estimate a surface.
@@ -117,7 +158,7 @@ That change is smaller than one native depth interval. The apparent
 sharpening alone cannot establish extra physical bandwidth or the
 thickness of an interface.
 
-[Signed sections](amplitudes.csv) · [Output wavelets](wavelets.csv) · [Lobe widths and coverage](widths.csv)
+[Output wavelets](wavelets.csv) · [Lobe widths and coverage](widths.csv)
 
 ## Move just one interface
 
