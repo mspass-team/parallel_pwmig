@@ -257,3 +257,56 @@ def test_receiver_lookup_recovers_cell_along_continuously_supported_ray():
     errors = [entry.message for entry in image.elog.get_error_log()]
     assert image.live and not errors, errors
     assert np.asarray(image.domega).all()
+
+
+def test_signed_kernel_sampling_uses_physical_lag_and_recorded_support():
+    from pwmigpy.pwmig.sensitivity import RayKernel
+
+    incident = [0.048, -0.025]
+    parent, _, ray, vp, vs, cfg, timed = ray_fixture(incident, incident)
+    t = -2.0 + 0.05 * np.arange(2501)
+
+    def migrate(values, kernel=None, support=None):
+        beam = seismogram(*incident, values)
+        if kernel is not None:
+            kernel.attach(beam)
+        if support is not None:
+            beam["pwstack_support"] = support
+        result = timed.migrate(beam, parent, ray, GCLscalarfield3d(), vp, vs, cfg)
+        assert result.live
+        return np.asarray(result.migrated_data).copy(), np.asarray(result.domega).copy()
+
+    ramp, weight = migrate(t)
+    unit, _ = migrate(np.ones_like(t))
+    # An asymmetric pulse distinguishes correlation from convolution.
+    taps = np.array([0.5, -1.0, 0.25])
+    delay = 0.225
+    kernel = RayKernel(taps, 0.05, [-1, 900], delay)
+    data, illum = migrate(t, kernel)
+    power = taps @ taps
+    response = taps.sum() * ramp + unit * (taps @ (delay + 0.05 * np.arange(-1, 2)))
+    live = illum > 0
+    assert live.any()
+    np.testing.assert_allclose(data[:, live], response[:, live] / power, atol=1e-12)
+    np.testing.assert_allclose(illum[live], power * weight[live], atol=1e-12)
+    partial = RayKernel([taps, taps], 0.05, [-1, 900], [delay, delay])
+    gapped, gate = migrate(t, partial, "-2 30 40 123")
+    missing = live & (gate == 0)
+    assert missing.any() and (gate > 0).any()
+    np.testing.assert_array_equal(gapped[:, missing], 0)
+    np.testing.assert_allclose(gapped[:, gate > 0], data[:, gate > 0], atol=1e-12)
+
+
+def test_primary_ps_log_vs_sensitivity():
+    from pwmigpy.pwmig.sensitivity import ps_log_vs_sensitivity
+
+    # Independent centered differences of the elastic continuity equations
+    # with log(Vs) steps of +/-1e-5 below a 3.5 g/cm^3 reference medium.
+    np.testing.assert_allclose(
+        ps_log_vs_sensitivity([0, 0.045, 0.092], 8.5, 4.65),
+        [0, 0.42092964341, 0.84994977393],
+        atol=1e-9,
+        rtol=0,
+    )
+    with pytest.raises(ValueError):
+        ps_log_vs_sensitivity(1 / 8.5, 8.5, 4.65)

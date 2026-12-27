@@ -95,6 +95,7 @@ def test_migrate_event_routes_memory_and_disk_components(
     from pwmigpy.ccore.gclgrid import GCLscalarfield3d
     from pwmigpy.ccore.pwmigcore import ReceiverTimedPGrid, migrate_component
     from test_incident_slowness import seismogram
+    from pwmigpy.pwmig.sensitivity import RayKernel
 
     incident_u = [0.052, -0.012]
     parent, p, out_nodes, vp, vs, cfg = geometry_for_ray(*incident_u)
@@ -186,6 +187,8 @@ def test_migrate_event_routes_memory_and_disk_components(
             minimum_data=0,
             verbose=True,
             receiver_timing=True,
+            ray_kernel=(lambda beam: RayKernel([-2], beam.dt))
+            if submit_window == 2 else None,
         )
 
     ref = GCLvectorfield3d(out_nodes, 5)
@@ -250,9 +253,15 @@ def test_migrate_event_routes_memory_and_disk_components(
     # Inspect the original objects to detect mutable query reuse, even if
     # Dask serialized each argument before the next mutation.
     assert [query["gridid"] for query in submitted_queries] == [0, 1, 0, 1]
+    expected = center_column(ref)
+    if submit_window == 2:
+        # The signed numerator and positive illumination travel independently.
+        expected[:, :3] *= -2
+        expected[:, 3] *= 4
+        assert all(not e.member[0].is_defined("pwmig_ray_kernel") for e in beams.values())
     for image in (serial, memory, disk):
         assert image.name == "regular-image"
-        np.testing.assert_allclose(center_column(image), center_column(ref), atol=1e-11)
+        np.testing.assert_allclose(center_column(image), expected, atol=1e-11)
     assert not old_index.exists()
     assert not list(tmp_path.iterdir())
 

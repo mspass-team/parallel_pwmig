@@ -26,6 +26,78 @@ using namespace pwmig::seispp;
 using INTERPOLATOR1D::linear_vector;
 using INTERPOLATOR1D::regular_lookup;
 
+namespace {
+struct BeamRayKernel
+{
+  size_t nt=0;
+  bool shared=false;
+  long double shared_power=0.0;
+  std::vector<double> depth, delay, taps;
+
+  bool read(const std::string& text, double beam_dt)
+  {
+    std::istringstream stream(text);
+    stream.imbue(std::locale::classic());
+    size_t version, nz;
+    double dt;
+    if (!(stream >> version >> dt >> nz >> nt) || (version!=1 && version!=2)
+        || dt!=beam_dt || nz==0 || nt==0 || nt%2==0 || nt>text.size()
+        || (version==1 ? nz>text.size()/nt : nz>text.size()/2))
+      return false;
+    shared = version==2 || nz==1;
+    depth.resize(nz);
+    delay.resize(nz);
+    taps.resize(shared ? nt : nz*nt);
+    const auto read_taps = [&](size_t start) {
+      for (size_t tap=0; tap<nt; ++tap)
+        if (!(stream >> taps[start+tap]) || !std::isfinite(taps[start+tap]))
+          return false;
+      return true;
+    };
+    // Version 2 stores a shared response once, before the depth/delay table.
+    if (version==2 && !read_taps(0))
+      return false;
+    for (size_t row=0; row<nz; ++row)
+    {
+      if (!(stream >> depth[row] >> delay[row]) || !std::isfinite(depth[row])
+          || !std::isfinite(delay[row]) || (row>0 &&
+          (depth[row]<=depth[row-1] || !std::isfinite(depth[row]-depth[row-1]))))
+        return false;
+      if (version==1 && !read_taps(row*nt))
+        return false;
+    }
+    if (shared)
+      for (long double coefficient : taps)
+        shared_power+=coefficient*coefficient;
+    return (stream >> std::ws).eof();
+  }
+
+  bool identity() const
+  {
+    return depth.size()==1 && nt==1 && delay[0]==0.0 && taps[0]==1.0;
+  }
+
+  bool bracket(double z, size_t& lower, size_t& upper, double& fraction) const
+  {
+    lower=upper=0;
+    fraction=0.0;
+    if (depth.size()==1)
+      return true;
+    if (!std::isfinite(z) || z<depth.front() || z>depth.back())
+      return false;
+    upper=std::lower_bound(depth.begin(), depth.end(), z)-depth.begin();
+    if (depth[upper]==z)
+      lower=upper;
+    else
+    {
+      lower=upper-1;
+      fraction=(z-depth[lower])/(depth[upper]-depth[lower]);
+    }
+    return true;
+  }
+};
+}
+
 /* The GCL interfaces include legacy non-const point queries. */
 static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
     GCLgrid& parent,
@@ -169,6 +241,24 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
                             ErrorSeverity::Invalid);
       return result;
     }
+  }
+  BeamRayKernel kernel;
+  bool apply_kernel = false;
+  if (pwdata.is_defined("pwmig_ray_kernel"))
+  {
+    bool valid=false;
+    try
+    {
+      valid=kernel.read(pwdata.get_string("pwmig_ray_kernel"),dt);
+    }
+    catch (const MsPASSError&) {}
+    if (!valid)
+    {
+      result.elog.log_error(algname, "Invalid pwmig_ray_kernel table or sample interval",
+                            ErrorSeverity::Invalid);
+      return result;
+    }
+    apply_kernel=!kernel.identity();
   }
   if (border_pad < 0 || raygrid.n3 < 2 ||
       TPgrid.n1 < 2 || TPgrid.n2 < 2 || TPgrid.n3 < 2 ||
@@ -350,18 +440,10 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
   // extrapolated beam contributes neither amplitude nor illumination.
   const double endpoint_slop = 8.0 * std::numeric_limits<double>::epsilon()
     * std::max({std::abs(t0), std::abs(endtime), dt});
-  std::vector<bool> supported(n3, false);
-  for (k = 0; k < n3; ++k)
+  const auto sample = [&](double lag, double* out)
   {
-    const double lag = SPtime[k];
-    supported[k] = std::isfinite(lag) &&
-      lag >= t0 - endpoint_slop && lag <= endtime + endpoint_slop;
-    auto* out = result.migrated_data.get_address(0,k);
-    if (!supported[k])
-    {
-      std::fill_n(out, 3, 0.0);
-      continue;
-    }
+    if (!std::isfinite(lag) || lag<t0-endpoint_slop || lag>endtime+endpoint_slop)
+      return false;
     const double time = std::clamp(lag, t0, endtime);
     if (!beam_support.empty())
     {
@@ -377,15 +459,11 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
       const double last = on_sample ? first : first+dt;
       if (run==beam_support.end() || time<run->first-endpoint_slop
           || first<run->first-endpoint_slop || last>run->second+endpoint_slop)
-      {
-        supported[k] = false;
-        std::fill_n(out,3,0.0);
-        continue;
-      }
+        return false;
       if (on_sample)
       {
         std::copy_n(pwdata.u.get_address(0,nearest),3,out);
-        continue;
+        return true;
       }
     }
     const int left = regular_lookup(time, t0, dt);
@@ -399,6 +477,70 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
       linear_vector(time, lower_time, pwdata.u.get_address(0,left),
                     lower_time + dt, pwdata.u.get_address(0,left+1), 3, out);
     }
+    return true;
+  };
+  std::vector<bool> supported(n3, false);
+  std::vector<double> kernel_energy(apply_kernel ? n3 : 0);
+  for (k=0; k<n3; ++k)
+  {
+    auto* out = result.migrated_data.get_address(0,k);
+    if (!apply_kernel)
+    {
+      supported[k]=sample(SPtime[k],out);
+      if (!supported[k])
+        std::fill_n(out,3,0.0);
+      continue;
+    }
+    std::fill_n(out,3,0.0);
+    size_t lower, upper;
+    double fraction;
+    if (!kernel.bracket(zP[k],lower,upper,fraction))
+      continue;
+    const auto interpolate = [fraction](double a, double b) {
+      return (1.0-fraction)*a + fraction*b;
+    };
+    const double center=SPtime[k]+interpolate(kernel.delay[lower],kernel.delay[upper]);
+    long double power=kernel.shared_power;
+    if (kernel.shared && power==0.0)
+      continue;
+    std::array<long double,3> numerator{};
+    bool recorded=true;
+    // Kernel offsets are relative to the physical Ps lag plus delay,
+    // with no reversal of the stored signed scattering response.
+    for (size_t tap=0; tap<kernel.nt; ++tap)
+    {
+      const long double coefficient=kernel.shared ? kernel.taps[tap]
+        : interpolate(kernel.taps[lower*kernel.nt+tap], kernel.taps[upper*kernel.nt+tap]);
+      if (coefficient==0.0)
+        continue;
+      const double lag=center+(static_cast<double>(tap)-kernel.nt/2)*dt;
+      double value[3];
+      if (!sample(lag,value))
+      {
+        recorded=false;
+        break;
+      }
+      if (!kernel.shared)
+        power+=coefficient*coefficient;
+      for (int component=0; component<3; ++component)
+        numerator[component]+=coefficient*value[component];
+    }
+    if (!recorded || power==0.0)
+      continue;
+    kernel_energy[k]=static_cast<double>(power);
+    bool valid=std::isfinite(kernel_energy[k]) && kernel_energy[k]>0.0;
+    for (int component=0; component<3; ++component)
+    {
+      out[component]=static_cast<double>(numerator[component]/power);
+      valid=valid && std::isfinite(out[component]);
+    }
+    if (!valid)
+    {
+      result.elog.log_error(algname,"Unrepresentable pwmig_ray_kernel projection",
+                            ErrorSeverity::Invalid);
+      return result;
+    }
+    supported[k]=true;
   }
 
   //
@@ -462,6 +604,18 @@ std::cout << "Debug migrate_one_seismogram:  "
     {
       result.domega[k] = 0.0;
       result.dweight[k] = 0.0;
+    }
+    else if (apply_kernel)
+    {
+      // The GCL weighted numerator becomes GRT*Omega*sum(K*d);
+      // its illumination becomes Omega*sum(K*K).
+      result.domega[k]*=kernel_energy[k];
+      if (!std::isfinite(result.domega[k]))
+      {
+        result.elog.log_error(algname,"Unrepresentable pwmig_ray_kernel illumination",
+                              ErrorSeverity::Invalid);
+        return result;
+      }
     }
   result.live=true;
 /*

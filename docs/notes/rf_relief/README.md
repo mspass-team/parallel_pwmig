@@ -87,7 +87,7 @@ around the prescribed surface and the mean of the two flank powers
    free-surface SV/L from the three-component velocities at 0.5 s
    sampling. Retain 0.064–0.120 Hz with the same flat-model stabilization
    for both interfaces. These inputs are synthetic and contain no added
-   noise. The [source and model description](displacement.md) gives
+   noise. The [source and model description](#synthetic-model-and-source) gives
    the elastic parameters and source clock.
 2. Stack the same RFs on a 15 × 13 pseudostation chart with 80 km spacing,
    205 km aperture cutoff and nine residual slownesses separated by
@@ -220,11 +220,25 @@ solid angles. The [coverage table](gcl_coverage.csv) distinguishes
 the original interpolation, bounded image remapping and the verified
 P and image cells.
 
-## Related experiments
+## Synthetic model and source
 
-The [relative displacement study](displacement.md) compares surface
-estimates, an independent prediction test and a separate output-wavelet
-experiment. It uses an earlier single-ray replay with a common spatial
-mapping. The PSF fit, sparse signed displacement estimate and elastic
-adjoint have no role in the three direct images above. The standard
-event driver continues to produce a three-dimensional signed image.
+The 2,400 × 1,800 × 910 km Cartesian domain has Gaussian depth changes
+of +14 and −16 km centered at (−200, +140) and (+210, −160) km. The
+standard deviation is 300 km. A cosine-squared taper starts at
+|E| = 750 km and |N| = 650 km and vanishes at the edges. Receiver
+coordinates are offset by 3 km east and 7 km north on an 80 km lattice.
+Densities from top to bottom are 3500, 3850 and 4300 kg/m³.
+
+DGRtm uses 32 × 24 × 50 degree-three elements and three RK4 substeps
+per 0.25 s step. SPECFEM3D Cartesian (`c67d3ae7`, FP64) uses
+40 × 30 × 42 degree-four elements and 0.125 s steps. Its incident FK
+velocity Ricker input peaks at 0.09 Hz and 110 s at bottom center.
+The 0.5 s injection table uses a 0.125 s inverse transform step, so
+divide velocities by four to restore input units. Use 0–310 s at
+0.5 s spacing and a 1,242-point FFT. Stabilize by 1% of the peak
+flat-model L power per trace in both models.
+
+The [finite-duration migration operator](../ray_kernel.md) can additionally
+apply travel-time corrections and signed response weighting inside the
+ray loop. The three geometry comparisons above use single-sample imaging
+throughout, keeping that operator fixed.

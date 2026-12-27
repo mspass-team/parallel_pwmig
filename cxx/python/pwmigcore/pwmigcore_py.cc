@@ -35,6 +35,7 @@ using pwmig::pwmigcore::PWMIGmigrated_seismogram;
 using pwmig::pwmigcore::migrate_component;
 
 PYBIND11_MODULE(pwmigcore, m) {
+  m.attr("RAY_KERNEL_VERSION") = 2;  // Highest table format read by native migration.
 py::class_<DepthDependentAperture>(m,"DepthDependentAperture",
       "Used in plane wave decomposition to allow variable aperture with lag")
   .def(py::init<>())

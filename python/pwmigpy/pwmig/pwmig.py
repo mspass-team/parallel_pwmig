@@ -28,6 +28,7 @@ from pwmigpy.ccore.pwmigcore import (
 )
 from pwmigpy.db.database import vmod1d_dbread_by_name, GCLdbread_by_name
 from pwmigpy.pwmig._diagnostics import _validate_migration_component
+from pwmigpy.pwmig.sensitivity import _apply_ray_kernel
 from pwmigpy.utility.earthmodels import Velocity3DToSlowness
 
 
@@ -546,6 +547,7 @@ def _migrate_component_parallel(
     verbose=False,
     file_rootpath=None,
     monitor_memory=False,
+    ray_kernel=None,
 ):
     """
     This small function is mostly a wrapper for the C++ function
@@ -608,7 +610,8 @@ def _migrate_component_parallel(
         )
     t1 = time.time()
     pwdgrid = migrate_component(
-        pwensemble, parent, TPfield, VPsvm, Us3d, Vp1d, Vs1d, control
+        _apply_ray_kernel(pwensemble, ray_kernel),
+        parent, TPfield, VPsvm, Us3d, Vp1d, Vs1d, control,
     )
     del pwensemble
     _validate_migration_component(pwdgrid, f"migrate_component {query!r}")
@@ -1135,6 +1138,7 @@ def migrate_event(
     dryrun=False,
     monitor_memory=False,
     receiver_timing=False,
+    ray_kernel=None,
 ):
     """
     Top level map function for pwmig.   pwmig is a "prestack" method
@@ -1150,6 +1154,10 @@ def migrate_event(
     MsPASS collection for source data.   Most data will use telecluster
     unless a nonstandard method is used to assemble the data for processing.
 
+    :param ray_kernel: Optional RayKernel or callable accepting one live beam
+      and returning a RayKernel. The same operator is used in serial and Dask
+      migration. Channel 3 then stores solid angle times response energy.
+      Pass None for the beam's stored kernel or ordinary ray sampling.
     :param receiver_timing: If True, anchor incident rays at the padded
       receiver surface with IASP91 P/Pdiff times instead of applying the
       bottom plane-wave shift. Requires a 1-D model consistent with IASP91
@@ -1508,8 +1516,12 @@ def migrate_event(
         # all the workers
         dask_client.wait_for_workers(num_workers, timeout=300)
         # Use invocation-local scheduler keys and keep read-only inputs on workers.
+        objects = [parent, TPfield, svm0, Us3d, Vp1d, Vs1d, control]
+        n_inputs = len(objects)
+        if ray_kernel is not None:
+            objects.append(ray_kernel)
         common = dask_client.scatter(
-            [parent, TPfield, svm0, Us3d, Vp1d, Vs1d, control],
+            objects,
             broadcast=True,
             hash=False,
         )
@@ -1521,7 +1533,8 @@ def migrate_event(
                 _migrate_component_parallel,
                 {**query, "gridid": gridid},
                 db.name,
-                *common,
+                *common[:n_inputs],
+                ray_kernel=common[n_inputs] if ray_kernel is not None else None,
                 verbose=verbose,
                 file_rootpath=root_scratch_filename,
                 monitor_memory=monitor_memory,
@@ -1585,7 +1598,8 @@ def migrate_event(
             cursor.close()
             t1 = time.time()
             pwdgrid = migrate_component(
-                pwensemble, parent, TPfield, svm0, Us3d, Vp1d, Vs1d, control
+                _apply_ray_kernel(pwensemble, ray_kernel),
+                parent, TPfield, svm0, Us3d, Vp1d, Vs1d, control,
             )
             t2 = time.time()
             _validate_migration_component(pwdgrid, f"event {sid!r}, gridid {gridid!r}")
