@@ -61,6 +61,40 @@ also have to propagate the source and adjoint fields and differentiate the
 RF measurement, including the reference component. See
 [de Jong et al. (2023)](https://academic.oup.com/gji/article/235/1/803/7220709).
 
+## Compensating a finite aperture
+
+For a locally horizontal conversion in the layered reference, the stationary
+S branch has the receiver's incident horizontal slowness p. At each depth
+the specular differential time is τ₀ = Σ h (qS(p) − qP(p)). Near that
+stationary point, τ − τ₀ is quadratic in two lateral coordinates. After
+rescaling them by the phase curvature, the area per unit excess time u
+is constant to leading order. With angular frequency ω, the tapered
+horizontal integral therefore contains
+
+    ∫₀^∞ exp(−a u) exp(−iωu) du = 1 / (a + iω).
+
+Apply the following pair in both modeling and migration.
+
+    a = 2π × excess_lag_decay_hz
+    gain ← gain × exp(−a max(τ − τ₀, 0))
+    pulse ← (∂t + a) wavelet
+
+The second term compensates the complex response of the tapered integral.
+The existing slowness cutoff still controls angular sampling. Neither
+the ray time nor the depth grid moves. The approximation assumes a
+single stationary branch and slowly varying amplitude. A finite array,
+dipping structure and scattering can violate these assumptions. The
+default `None` retains the original derivative and gain.
+
+In an analytic plane test using measured Great Lakes and Southeast
+coordinates, the same receiver subsets and the same aperture were used
+at 350, 500, 650 and 750 km. The reference was a unit elastic transmission
+derivative with the independently integrated vertical slowness difference.
+Across the eight cases, median complex transfer RMS over 0.05–0.22 Hz was
+0.739 with the original aperture, 0.505 with the taper alone and 0.171
+with the pair at 0.045 Hz. This tests plane-wave reproduction. Compare
+[synthetic maps and signed sections](README.md) separately.
+
 ## Station records and Dask
 
 The example uses a common Cartesian tile, horizontal distances in km, a
@@ -72,16 +106,18 @@ resolution pulse or the shaping pulse appropriate to the input. A narrow
 inverse band can yield a different response from the display pulse.
 
 ```python
-from pwmigpy.pwmig.ps_scattering import layered_ps_geometry, ps_boundary_wavelet
+from pwmigpy.pwmig.ps_scattering import layered_ps_response
 from pwmigpy.pwmig.kirchhoff import PsKirchhoff, FresnelBasis, migrate_ps
 
-def event_batch(ensemble, receiver_ids, station_xy, p_en, pulse, precision):
-    lag, gain = layered_ps_geometry(
+def event_batch(ensemble, receiver_ids, station_xy, p_en, pulse, precision, *, decay_hz=None):
+    if not ensemble.live or not len(ensemble.member):
+        raise ValueError("Expected a nonempty live RF ensemble")
+    lag, gain, response = layered_ps_response(
         station_xy, image_xy, depths, p_en, tops, vp, vs,
+        wavelet=pulse, dt=ensemble.member[0].dt, excess_lag_decay_hz=decay_hz,
         cell_area_km2=dx * dy, component="SV",
         max_residual_s_km=0.45 / (max(dx, dy) * upper_frequency),
     )
-    response = ps_boundary_wavelet(pulse, ensemble.member[0].dt)
     op, data = PsKirchhoff.from_ensemble(
         ensemble, lag, response, component=1, gain=gain,
         observation_ids=receiver_ids, id_key="sta",
@@ -107,6 +143,59 @@ on its worker. The operator stores only supported interpolation stencils.
 Partitioning the image for inversion requires summing all tile predictions
 at a receiver before forming its residual. Independent inversions of
 overlapping tiles generally change the objective.
+
+## One shaper and local illumination
+
+For a signed direct image of RFs already shaped by a real, even pulse Q,
+correlating with Q again gives a spectral factor |Q|². Passing an impulse
+to `layered_ps_response` retains one copy of Q in the image. It preserves
+the boundary derivative and optional aperture compensation. In a paired
+comparison, center the impulse in the original window of zeros to keep
+the same validity checks at both recording edges.
+
+```python
+import numpy as np
+from pwmigpy.pwmig.kirchhoff import stack_ps_sectors
+
+def one_sector(events, client):
+    # Each tuple contains an ensemble, IDs, coordinates, p, pulse and precision.
+    batches = []
+    try:
+        for ensemble, ids, xy, p, pulse, precision in events:
+            impulse = np.zeros_like(pulse, dtype=float)
+            impulse[..., impulse.shape[-1] // 2] = 1.0
+            batches.append(client.submit(
+                event_batch, ensemble, ids, xy, p, impulse, precision,
+                decay_hz=0.045,
+            ))
+        return migrate_ps(batches, client=client)
+    finally:
+        for future in batches:
+            future.release()
+
+# Group complete source families before constructing independent direction folds.
+result = stack_ps_sectors(
+    (one_sector(events, client) for events in sectors), basis,
+)
+image = result["image"]
+coverage = result["sector_count"]
+```
+
+For sector s, write Gₛ = B Fₛᵀ Wₛ dₛ and Dₛ = B diag(Fₛᵀ Wₛ Fₛ).
+The stack is Σ(Gₛ / √Dₛ) / Σ√Dₛ. If Gₛ = Dₛ m locally, this returns m
+for any positive sector illumination. The square-root factor gives less
+influence to densely sampled azimuths than pooling all normal equations,
+while avoiding equal votes from weakly illuminated sectors. Dₛ is a
+smoothed exposure estimate. It omits the cross terms in the Hessian
+of the projected model. The count measures contributing sectors after
+smoothing. Intersect it with independent acquisition support before
+scoring. Compute all weights, including the pre-P noise floor, within
+each fold.
+
+Use the full measured pulse for forward prediction, residuals and
+least-squares migration when the observations include that response.
+The single-shaper experiment changes the direct imaging condition.
+Its impulse shortcut cannot reconstruct frequencies absent from the RF.
 
 ## Adjoint, illumination and the optional normal solve
 

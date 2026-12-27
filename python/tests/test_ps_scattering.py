@@ -146,3 +146,63 @@ def test_positive_centered_temporal_derivative_extends_zero_support():
     response = ps_scattering.ps_boundary_wavelet([-0.1, 0.2, 1.0, 0.2, -0.1], 0.5)
     expected = [-0.1, 0.2, 1.1, 0.0, -1.1, -0.2, 0.1]
     np.testing.assert_allclose(response, expected, rtol=0.0, atol=2e-16)
+
+
+def test_paired_response_preserves_station_clocks_and_derives_both_terms():
+    from pwmigpy.pwmig.kirchhoff import PsKirchhoff
+
+    p = np.array([[0.04, 0.0], [0.05, 0.0]])
+    stations = [[15.0, -22.0], [-6.0, 13.0]]
+    model = [0.0, 40.0], [7.5, 8.0], [4.2, 4.7]
+    args = (stations, np.zeros((1, 1, 2)), [30.0, 59.0], p, *model)
+    options = dict(dt=0.1, cell_area_km2=20.0, wavelet=[[0.15, 1.0, 0.3], [-0.7]])
+    lag, gain = ps_scattering.layered_ps_geometry(*args, cell_area_km2=20.0)
+    qs, qp = (np.sqrt(np.array(v) ** -2 - p[:, :1] ** 2) for v in (model[2], model[1]))
+    reference = (qs - qp) @ np.array([[30.0, 40.0], [0.0, 19.0]])
+    delay = np.maximum(lag - reference[:, None, None, :], 0.0)
+    starts, volume = [-0.4, -0.1], np.array([[[-1.0, 0.7]]])
+    for f in (None, 0.045):
+        a = 2 * np.pi * (f or 0.0)
+        pulses = [
+            ps_scattering.ps_boundary_wavelet(w, 0.1) + a * np.pad(w, 1)
+            for w in options["wavelet"]
+        ]
+        expected = PsKirchhoff(lag, gain * np.exp(-a * delay), pulses, 0.1, starts, 150)
+        actual = ps_scattering.layered_ps_kirchhoff(
+            *args, t0=starts, npts=150, excess_lag_decay_hz=f, **options
+        )
+        assert np.any(expected.forward(volume))
+        np.testing.assert_allclose(actual.forward(volume), expected.forward(volume))
+        np.testing.assert_allclose(actual.illumination(), expected.illumination())
+
+
+def test_compensated_aperture_reduces_complex_plane_transfer_error():
+    z, p, vp, vs = 620.0, 0.055, 9.2, 5.05
+    qp, qs = np.sqrt(np.array([vp, vs]) ** -2 - p**2)
+    axis = np.arange(-700.0, 701.0, 20.0)
+    xy = np.stack(np.meshgrid(axis - z * p / qs, axis, indexing="ij"), axis=-1)
+    time = -3.0 + 0.1 * np.arange(1251)
+    u = 0.1 * np.arange(-90, 91)
+    envelope = (np.pi * 0.125 * u) ** 2
+    pulse = (1.0 - 2.0 * envelope) * np.exp(-envelope)
+    phase = np.exp(-2j * np.pi * 0.09 * (time - z * (qs - qp)))
+    ref = ps_log_vs_sensitivity(p, vp, vs) * (
+        np.interp(time - z * (qs - qp), u, pulse, left=0, right=0) @ phase
+    )
+    geometry = ([[0.0, 0.0]], xy, [z], [p, 0.0], [0.0], [vp], [vs])
+    options = dict(
+        wavelet=pulse,
+        dt=0.1,
+        t0=time[0],
+        npts=len(time),
+        cell_area_km2=400.0,
+        max_residual_s_km=0.068,
+    )
+
+    def error(f):
+        op = ps_scattering.layered_ps_kirchhoff(
+            *geometry, excess_lag_decay_hz=f, **options
+        )
+        return abs((op.forward(np.ones(op.grid_shape))[0] @ phase) / ref - 1.0)
+
+    assert error(0.045) < min(0.25, error(None))

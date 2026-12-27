@@ -1,12 +1,12 @@
 # Direct PWMIG images of d410 and d660
 
-## Original master and five migration operators
+## Original master and six migration operators
 
 The [original master at b4f2ca3](https://github.com/mspass-team/parallel_pwmig/tree/b4f2ca3b8d4e51276f629a35a062c6642d900f37)
-and the five operators below use the same signed group-sparse receiver
+and the six operators below use the same signed group-sparse receiver
 functions within each solver and scene. Each elastic solver supplies 287
 records from four USArray layouts, Great Lakes 201141 and 208672 and
-Southeast 197902 and 207919. The display intersects all six footprints
+Southeast 197902 and 207919. The display intersects all seven footprints
 over the full ±85 km depth intervals. This leaves 139 columns at d410
 and 143 at d660 on a 90 km horizontal chart with 5 km depth sampling.
 
@@ -16,12 +16,12 @@ and 143 at d660 on a 90 km horizontal chart with 5 km depth sampling.
 
 ![North–south signed sections and profiles through the same intersections](comparison/rough-north-south.png)
 
-The maps sample the nominated depths even where the actual boundary has
+The maps sample the nominal depths even where the actual boundary has
 moved. The sections show the prescribed depth in black. Both cuts meet at
 E −270 km, N +180 km for d410 and E −90 km, N −270 km for d660.
 The black curves are evaluation overlays. No peak alignment, sign change
-or fitted depth shift enters the images. Each column uses its own printed
-symmetric scale, held fixed across depths, scenes and solvers. Use the
+or fitted depth shift enters the images. The two adjoints share one symmetric scale.
+The printed scales stay fixed across depths, scenes and solvers. Use the
 [native profile samples](comparison/vertical-profiles.csv) for amplitudes.
 
 * **Original master** uses the native spherical rays, bottom-referenced
@@ -33,10 +33,17 @@ symmetric scale, held fixed across depths, scenes and solvers. Use the
   actual solid-angle and GRT weights in the denominator. **Power PSF**
   applies the aperture reliability to both sums. **Signed planes** fits
   the signed station plane amplitudes with a fixed 0.05 ridge.
-* **Fresnel adjoint** and **Joint least squares** use the station records
-  directly. They show the projected adjoint and a ten-step volume solve.
-  These are full-operator comparisons. More than one physical assumption
-  changes between the first two columns.
+* **Fresnel adjoint** and **Compensated adjoint** use the same individual
+  records, 36 km grid, signed longitudinal pulses, angular support and
+  Fresnel projection. The [compensated aperture](kirchhoff.md#compensating-a-finite-aperture)
+  pairs an exponential excess-time taper with its temporal correction.
+  **Joint least squares** uses ten iterations with the original aperture.
+
+The first two columns differ in geometry, timing and normalization.
+The two adjoint columns isolate the aperture change. In the undulating
+model, the sampled positive-peak depth RMSE at d410 / d660 changed from
+6.58 / 3.50 to 3.48 / 2.75 km for DGRtm and from 6.85 / 3.22 to
+3.31 / 2.61 km for SPECFEM3D.
 
 Every current method gives a positive sample at the prescribed rough
 boundary on the shared footprint in both solvers. The flat control has

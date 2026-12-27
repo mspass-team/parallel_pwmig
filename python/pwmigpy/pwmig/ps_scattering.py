@@ -415,3 +415,102 @@ def layered_ps_geometry(
         raise ValueError("Kirchhoff lags or gains are not representable")
     shape = (len(station), *image.shape[:-1], len(depth))
     return lag.reshape(shape), gain.reshape(shape)
+
+
+def layered_ps_response(
+    station_xy_km,
+    image_xy_km,
+    depths_km,
+    p_en_s_km,
+    tops_km,
+    vp,
+    vs,
+    *,
+    wavelet,
+    dt,
+    cell_area_km2,
+    component="SV",
+    max_residual_s_km=None,
+    excess_lag_decay_hz=None,
+):
+    """Return paired lag, gain, and wavelet for a layered Ps response.
+
+    Supply the undifferentiated receiver wavelet, shared or per observation.
+    By default this uses the ordinary positive temporal derivative and
+    layered ray gains. A positive `excess_lag_decay_hz` sets the inverse
+    decay time to `a = 2*pi*excess_lag_decay_hz`, in reciprocal seconds.
+    Each receiver and depth uses its layered specular Ps lag as reference.
+    The ray gain is then multiplied by `exp(-a * max(lag - specular_lag, 0))`
+    and the wavelet operator becomes the centered derivative plus `a`
+    times the original pulse. Pass all three outputs together to
+    `PsKirchhoff` or `PsKirchhoff.from_ensemble`. The original
+    residual-slowness taper still applies. The receiving operator owns
+    clock validation and complete-wavelet recording support.
+
+    This compensation follows the paraxial two-dimensional stationary-phase
+    integral over excess lag, with Fourier response `1 / (a + i*omega)`
+    for exponential decay. It assumes a horizontally stratified background
+    and receiver-local incident plane phase. It does not apply a lateral
+    phase correction or fit an observed interface.
+    """
+    from .kirchhoff import _wavelets
+
+    dt = _positive(dt, "dt")
+    rate = 0.0
+    if excess_lag_decay_hz is not None:
+        rate = 2 * np.pi * _positive(excess_lag_decay_hz, "excess_lag_decay_hz")
+        if not np.isfinite(rate):
+            raise ValueError("Excess-lag decay rate is not representable")
+    lag, gain = layered_ps_geometry(
+        station_xy_km,
+        image_xy_km,
+        depths_km,
+        p_en_s_km,
+        tops_km,
+        vp,
+        vs,
+        cell_area_km2=cell_area_km2,
+        component=component,
+        max_residual_s_km=max_residual_s_km,
+    )
+    if rate:
+        tops = np.asarray(tops_km, dtype=float)
+        depth = np.asarray(depths_km, dtype=float)[:, None]
+        thickness = np.maximum(0.0, np.minimum(depth, np.r_[tops[1:], np.inf]) - tops)
+        incident = np.broadcast_to(np.asarray(p_en_s_km, dtype=float), (len(lag), 2))
+        horizontal = np.hypot(incident[:, 0], incident[:, 1])[:, None]
+        qp = _slowness(np.asarray(vp, dtype=float), horizontal)
+        qs = _slowness(np.asarray(vs, dtype=float), horizontal)
+        specular = (qs - qp) @ thickness.T
+        for ray_lag, ray_gain, reference in zip(lag, gain, specular, strict=True):
+            ray_gain *= np.exp(-rate * np.maximum(ray_lag - reference, 0.0))
+
+    def response(pulse):
+        result = ps_boundary_wavelet(pulse, dt)
+        if rate:
+            result[1:-1] += rate * pulse
+        if not np.isfinite(result).all():
+            raise ValueError("Compensated wavelet is not representable")
+        return result
+
+    pulses = _wavelets(wavelet, len(lag))
+    # The shared-pulse case needs only one derivative and one copy.
+    if all(pulse is pulses[0] for pulse in pulses):
+        filtered = response(pulses[0])
+    else:
+        filtered = [response(pulse) for pulse in pulses]
+    return lag, gain, filtered
+
+
+def layered_ps_kirchhoff(*geometry, dt, t0, npts, **options):
+    """Build a PsKirchhoff operator for sampled arrays.
+
+    Geometry and options are those of `layered_ps_response`. The time
+    interval is in seconds and t0 may be scalar or one start per trace.
+    For a live MsPASS ensemble use `layered_ps_response` with
+    `PsKirchhoff.from_ensemble` to check trace clocks and receiver order.
+    """
+    from .kirchhoff import PsKirchhoff
+
+    lag, gain, filtered = layered_ps_response(*geometry, dt=dt, **options)
+    return PsKirchhoff(lag, gain, filtered, dt, t0, npts)

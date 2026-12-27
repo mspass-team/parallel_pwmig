@@ -616,3 +616,79 @@ def migrate_ps(batches, *, iterations=0, damping=0.0, client=None, basis=None):
                 return _dask_tile_sum(client, actions, add, owned)
 
         return _image_result(*total, iterations, damping, basis, normal)
+
+
+def stack_ps_sectors(sectors, basis):
+    """Stack projected Ps gradients with local projected illumination.
+
+    Stream one `migrate_ps` result per sector in a common 3-D tile. The
+    same lateral basis projects the gradient and illumination separately.
+    A sector contributes where projected illumination exceeds 1e-12 of
+    that sector's maximum. Projected support may extend laterally beyond
+    the original illuminated cells.
+
+    Return the sum of projected gradients divided by their square-root
+    illumination, normalized by the sum of those square roots. This is
+    a local illumination approximation. The weight and usable sector
+    count are zero where no sector contributes.
+    """
+    if not callable(basis):
+        raise ValueError("basis must be callable")
+    shape = None
+    for sector in sectors:
+        gradient = _real(sector["gradient"], "sector gradient")
+        illumination = _real(sector["illumination"], "sector illumination")
+        if shape is None:
+            shape = gradient.shape
+            numerator = np.zeros(shape)
+            weight = np.zeros(shape)
+            count = np.zeros(shape, dtype=np.int64)
+        if (
+            len(shape) != 3
+            or not all(shape)
+            or gradient.shape != shape
+            or illumination.shape != shape
+        ):
+            raise ValueError("All sectors must have the same nonempty 3-D grid")
+        if (
+            not np.isfinite(gradient).all()
+            or not np.isfinite(illumination).all()
+            or np.any(illumination < 0)
+        ):
+            raise ValueError(
+                "Sector gradients and nonnegative illumination must be finite"
+            )
+        if not np.any(illumination):
+            continue
+        projected_gradient = _real(basis(gradient), "projected sector gradient")
+        projected_illumination = _real(
+            basis(illumination), "projected sector illumination"
+        )
+        if projected_gradient.shape != shape or projected_illumination.shape != shape:
+            raise ValueError("The basis must preserve the sector grid")
+        if (
+            not np.isfinite(projected_gradient).all()
+            or not np.isfinite(projected_illumination).all()
+        ):
+            raise ValueError(
+                "Projected sector gradients and illumination must be finite"
+            )
+
+        maximum = projected_illumination.max()
+        usable = (projected_illumination > 0) & (
+            projected_illumination > 1e-12 * maximum
+        )
+        root = np.sqrt(projected_illumination, where=usable, out=np.zeros(shape))
+        numerator += np.divide(
+            projected_gradient, root, where=usable, out=np.zeros(shape)
+        )
+        weight += root
+        count += usable
+    if shape is None:
+        raise ValueError("At least one sector is required")
+    if not np.isfinite(numerator).all() or not np.isfinite(weight).all():
+        raise ValueError("Stacked gradients and weights must be finite")
+    image = np.divide(numerator, weight, where=weight > 0, out=np.zeros(shape))
+    if not np.isfinite(image).all():
+        raise ValueError("The stacked sector image must be finite")
+    return {"image": image, "weight": weight, "sector_count": count}

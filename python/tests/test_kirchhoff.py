@@ -177,3 +177,24 @@ def test_signed_plane_response_and_joint_migration():
     np.testing.assert_allclose(result["gradient"], 2 * op.adjoint(data))
     np.testing.assert_allclose(result["projected"], basis(result["gradient"]))
     assert np.linalg.norm(op.forward(result["image"]) - data) < np.linalg.norm(data)
+
+
+def test_sector_stack_uses_local_projected_support():
+    from pwmigpy.pwmig.kirchhoff import stack_ps_sectors
+
+    def basis(tile):
+        projected = tile.copy()
+        projected[:2] = tile[:2].mean(axis=0)
+        return projected
+
+    illuminations = ([8, 0, 4, 0], [0, 2, 1e-14, 0], [0, 0, 0, 0])
+    sectors = (
+        {"gradient": 2.5 * support, "illumination": support}
+        for support in (
+            np.array(x, dtype=float).reshape(4, 1, 1) for x in illuminations
+        )
+    )
+    result = stack_ps_sectors(sectors, basis)
+    np.testing.assert_array_equal(result["image"].ravel(), [2.5, 2.5, 2.5, 0])
+    np.testing.assert_array_equal(result["weight"].ravel(), [3, 3, 2, 0])
+    np.testing.assert_array_equal(result["sector_count"].ravel(), [2, 2, 1, 0])
