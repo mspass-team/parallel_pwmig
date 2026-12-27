@@ -1,5 +1,7 @@
 # Direct PWMIG images of d410 and d660
 
+[Model and migrate signed station RFs with paired elastic Kirchhoff operators](kirchhoff.md).
+
 [Check absolute phase, finite-aperture weighting and signed plane decomposition on refined flat and undulating models](aperture.md).
 
 [Compare the original rays and four successive migration stages on the same USArray beams](../usarray_migration/README.md).

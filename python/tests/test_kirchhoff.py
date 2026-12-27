@@ -1,0 +1,179 @@
+"""Exact dense and distributed small-tile checks for the station Kirchhoff pair."""
+
+import pickle
+
+import numpy as np
+import pytest
+from dask import compute, delayed
+from mspasspy.ccore.seismic import Seismogram, SeismogramEnsemble, TimeReferenceType
+
+from pwmigpy.pwmig.kirchhoff import PsKirchhoff
+
+
+def _dense(coordinates, gain, wavelets, npts):
+    nobs, nvox = coordinates.shape
+    matrix = np.zeros((nobs, npts, nvox))
+    for i, wavelet in enumerate(wavelets):
+        wavelet = np.asarray(wavelet)
+        radius = len(wavelet) // 2
+        for j, center in enumerate(coordinates[i]):
+            if not gain[i, j] or not radius <= center <= npts - 1 - radius:
+                continue
+            lower = int(np.floor(center))
+            fraction = center - lower
+            for sample, scale in ((lower, 1 - fraction), (lower + 1, fraction)):
+                if scale:
+                    support = slice(sample - radius, sample + radius + 1)
+                    matrix[i, support, j] += scale * gain[i, j] * wavelet
+    return matrix.reshape(nobs * npts, nvox)
+
+
+def test_paired_asymmetric_and_derivative_wavelets_match_explicit_matrix():
+    shape, npts, dt = (2, 2, 2), 9, 0.07
+    t0 = np.array([-2.05, 0.43])
+    coordinate = np.array(
+        [
+            [1, 2.25, 6.75, 7, 7.25, 0.9, 3.25, np.nan],
+            [7, 6.5, 5.4, 1, -0.5, 2.7, np.nan, 1.5],
+        ]
+    )
+    gain = np.array([[1, -2, 0.5, -4, 3, 1, 0.2, 0], [1, -1, 2, 0.4, 0.8, -0.7, 0, 3]])
+    wavelet = [[0.7, -1.5, 0.3], [0.25, -1, 0, 1, -0.25]]
+    lag = (t0[:, None] + dt * coordinate).reshape((2, *shape))
+    operator = PsKirchhoff(lag, gain.reshape(lag.shape), wavelet, dt, t0, npts)
+    matrix = _dense(coordinate, gain, wavelet, npts)
+    model = (np.arange(8).reshape(shape) - 3) / 4
+    data = np.sin(np.arange(18)).reshape((2, 9))
+    precision = [0.25, 2.5]
+    weight = np.repeat(precision, npts)
+
+    synthetic = operator.forward(model)
+    adjoint = operator.adjoint(data)
+    np.testing.assert_allclose(synthetic.ravel(), matrix @ model.ravel(), atol=2e-14)
+    np.testing.assert_allclose(adjoint.ravel(), matrix.T @ data.ravel(), atol=2e-14)
+    assert np.vdot(synthetic, data) == pytest.approx(np.vdot(model, adjoint), abs=2e-14)
+    gradient, illumination = operator.migrate(data, precision)
+    expected_normal = (matrix.T * weight) @ matrix
+    np.testing.assert_allclose(
+        gradient.ravel(), matrix.T @ (weight * data.ravel()), atol=2e-14
+    )
+    np.testing.assert_allclose(
+        illumination.ravel(), expected_normal.diagonal(), atol=2e-14
+    )
+    for j in (0, 3, 6):  # Include endpoint and an off-grid fractional PSF.
+        point = np.eye(8)[j].reshape(shape)
+        np.testing.assert_allclose(
+            operator.normal(point, precision).ravel(), expected_normal[:, j], atol=2e-14
+        )
+    linear = operator.aslinearoperator(precision)
+    np.testing.assert_allclose(
+        linear @ model.ravel(), np.sqrt(weight) * synthetic.ravel(), atol=2e-14
+    )
+    np.testing.assert_allclose(
+        linear.rmatvec(data.ravel()),
+        matrix.T @ (np.sqrt(weight) * data.ravel()),
+        atol=2e-14,
+    )
+
+
+def test_single_tap_endpoint_no_wrap_and_duplicate_trace_reduction():
+    lag = np.array([0, 3, 2.5, 3.1]).reshape((1, 1, 1, 4))
+    ray = PsKirchhoff(lag, np.ones_like(lag), [2], 1, 0, 4)
+    model = np.array([1, -2, 3, 4]).reshape(ray.grid_shape)
+    expected = np.array([[2, 0, 3, -1]])
+    np.testing.assert_array_equal(ray.forward(model), expected)
+    np.testing.assert_array_equal(ray.illumination().ravel(), [4, 4, 2, 0])
+    doubled = PsKirchhoff(
+        np.repeat(lag, 2, axis=0), np.ones((2, 1, 1, 4)), [2], 1, 0, 4
+    )
+    gradient, illumination = compute(
+        delayed(pickle.loads)(pickle.dumps(doubled)).migrate(
+            np.repeat(expected, 2, axis=0)
+        ),
+        scheduler="threads",
+        num_workers=1,
+    )[0]
+    reference = ray.migrate(expected)
+    np.testing.assert_array_equal(gradient, 2 * reference[0])
+    np.testing.assert_array_equal(illumination, 2 * reference[1])
+    omitted = doubled.migrate(np.vstack((expected, [[np.nan] * 4])), [2, 0])
+    np.testing.assert_array_equal(omitted[0], gradient)
+    np.testing.assert_array_equal(omitted[1], illumination)
+
+
+def test_ensemble_adapter_uses_actual_clock_and_signed_component_order():
+    ensemble = SeismogramEnsemble()
+    for station, start, sign in (("A", -0.2, 1.0), ("B", 0.4, -1.0)):
+        trace = Seismogram(6)
+        trace["sta"] = station
+        trace.dt, trace.t0, trace.tref = 0.2, start, TimeReferenceType.Relative
+        np.asarray(trace.data)[1, :] = sign * np.arange(6)
+        trace.set_live()
+        ensemble.member.append(trace)
+    ensemble.set_live()
+    lags = np.array([0, 1]).reshape((2, 1, 1, 1))
+    op, data = PsKirchhoff.from_ensemble(
+        ensemble,
+        lags,
+        [1],
+        gain=[2, -3],
+        observation_ids=["A", "B"],
+    )
+    np.testing.assert_array_equal(op.t0, [-0.2, 0.4])
+    np.testing.assert_array_equal(data, [np.arange(6), -np.arange(6)])
+    np.testing.assert_array_equal(
+        op.forward([[[1]]]), [[0, 2, 0, 0, 0, 0], [0, 0, 0, -3, 0, 0]]
+    )
+    with pytest.raises(ValueError, match="geometry IDs and order"):
+        PsKirchhoff.from_ensemble(ensemble, lags, [1], observation_ids=["B", "A"])
+    ensemble.member[1].dt = 0.3
+    with pytest.raises(ValueError, match="share dt and npts"):
+        PsKirchhoff.from_ensemble(ensemble, lags, [1])
+
+
+def test_nonfinite_geometry_and_unsupported_wavelet_support():
+    lags = np.array([np.nan, 0, 4]).reshape((1, 1, 1, 3))
+    with pytest.raises(ValueError, match="nonzero gain requires"):
+        PsKirchhoff(lags, np.ones_like(lags), [1, -1, 2], 1, 0, 5)
+    operator = PsKirchhoff(
+        lags, np.array([0, 2, -2]).reshape(lags.shape), [1, -1, 2], 1, 0, 5
+    )
+    assert not operator.forward(np.ones(operator.grid_shape)).any()
+    assert not operator.illumination().any()
+    with pytest.raises(ValueError, match="nonnegative"):
+        operator.illumination([-1])
+
+
+def test_signed_plane_response_and_joint_migration():
+    from pwmigpy.pwmig.kirchhoff import FresnelBasis, migrate_ps
+    from pwmigpy.pwmig.ps_scattering import layered_ps_geometry, ps_boundary_wavelet
+    from pwmigpy.pwmig.sensitivity import ps_log_vs_sensitivity
+
+    # The stationary phase of a 3-D boundary must cancel the derivative phase.
+    vp, vs, p, z, dt = 9.7, 5.1, 0.055, 610.23, 0.1
+    qs, qp = (np.sqrt(v**-2 - p**2) for v in (vs, vp))
+    x = np.arange(-750.0, 751.0, 10.0)
+    xy = np.stack(np.meshgrid(x - z * p / qs, x, indexing="ij"), axis=-1)
+    lag, gain = layered_ps_geometry(
+        [[0, 0]], xy, [z], [p, 0], [0], [vp], [vs], cell_area_km2=100.0
+    )
+
+    def ricker(time):
+        v = (np.pi * 0.125 * time) ** 2
+        return (1 - 2 * v) * np.exp(-v)
+
+    kernel = ps_boundary_wavelet(ricker(dt * np.arange(-140, 141)), dt)
+    op = PsKirchhoff(lag, gain, kernel, dt, 0.0, 1900)
+    model = np.ones(op.grid_shape)
+    data = op.forward(model)
+    clock = dt * np.arange(op.npts) - z * (qs - qp)
+    near = abs(clock) < 5
+    expected = ps_log_vs_sensitivity(p, vp, vs) * ricker(clock[near])
+    np.testing.assert_allclose(data[0, near], expected, atol=0.025)
+    basis = FresnelBasis(xy.shape[:2], 10, [z], vs, 0.125)
+    np.testing.assert_allclose(basis(model), model, atol=1e-12)
+    batch = (op, data, None)
+    result = migrate_ps([batch, batch], basis=basis, iterations=2, damping=0.1)
+    np.testing.assert_allclose(result["gradient"], 2 * op.adjoint(data))
+    np.testing.assert_allclose(result["projected"], basis(result["gradient"]))
+    assert np.linalg.norm(op.forward(result["image"]) - data) < np.linalg.norm(data)
