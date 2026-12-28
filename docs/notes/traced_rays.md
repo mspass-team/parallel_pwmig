@@ -219,6 +219,48 @@ This comparison uses the 85 km guard without polarization protection.
 The lower error is consistent with smoothing. It provides no evidence
 of improved short-wavelength resolution.
 
+### Spatial transfer and parameter choice
+
+For P-relative, layered USArray data, start with receiver timing,
+`ps_phase_gradient=True`, GRT weights, matched normalization and the
+ordinary GCL remap. Use a compatible incident model and the full observed
+shear pair. Keep path separation, extra aperture projection, residual
+power weighting and transverse guarding off for the amplitude reference.
+This recommendation does not change historical defaults.
+
+The resolution test used two actual 72-station layouts at 201° and 32°,
+a 0.09 Hz source, flat controls and three new 3-D elastic models per
+layout and solver. The 410 km cosine varied eastward and the 660 km
+cosine northward. Both moved simultaneously. Each solver used its own
+flat waveform. RF estimation used 0.045–0.220 Hz group-sparse processing.
+The signed gain is the fitted in-phase coefficient of the rough-minus-flat
+peak displacement divided by the injected amplitude. Only scoring uses
+the prescribed wavenumbers. The fit includes both quadratures of both
+orientations. The table averages DGRtm and SPECFEM3D, with 40 common
+columns at 410 km and 62 at 660 km. Each cell gives d410 / d660.
+
+| Wavelength, amplitude | Matched | Power PSF + guard | Add aperture projection | Equal-width Gaussian instead |
+| --- | --- | --- | --- | --- |
+| 300 km, 8 km | 0.20 / 0.23 | 0.13 / 0.12 | 0.09 / 0.06 | 0.06 / 0.06 |
+| 600 km, 8 km | 0.84 / 0.79 | 0.88 / 0.69 | 0.73 / 0.59 | 0.64 / 0.58 |
+| 600 km, 16 km | 0.88 / 0.82 | 0.93 / 0.75 | 0.82 / 0.66 | 0.76 / 0.65 |
+
+Here the guard was 85 km and the power band 0.064–0.120 Hz. The 105 km
+Gaussian beam width and 205 km cutoff were fixed. The projection and
+Gaussian columns use the guarded inputs. The Gaussian matches the
+illumination-weighted lateral second moment to within 0.5% at each depth.
+The two independent matched maps have d410 correlations near zero even
+at 600 km. A strong pooled Fourier coefficient alone is insufficient
+evidence of reproducible relief. The 300 km model spans only six forward
+mesh intervals per cycle. These are synthetic controls, not a field
+resolution limit.
+
+An 80 km beam width recovered slightly more short-wavelength amplitude
+but increased noisy peak RMS in all four solver-depth comparisons on
+the separate four-direction benchmark. Retain 105 km for that acquisition
+and noise level. The 60 and 140 km trials could not retain all accepted
+beams. No universal optimum follows from these trials.
+
 ## Split shear modes on a common S ray
 
 For weak anisotropy with known shear polarizations, supply two modal
