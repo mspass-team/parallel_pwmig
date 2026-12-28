@@ -29,7 +29,7 @@ from pwmigpy.ccore.pwmigcore import (
 )
 from pwmigpy.db.database import vmod1d_dbread_by_name, GCLdbread_by_name
 from pwmigpy.pwmig._diagnostics import _validate_migration_component
-from pwmigpy.pwmig._stack_mode import _WEIGHTING_KEYS, weighting_mode
+from pwmigpy.pwmig._stack_mode import copy_weighting_controls, weighting_mode
 from pwmigpy.pwmig.sensitivity import _apply_ray_kernel
 from pwmigpy.utility.earthmodels import Velocity3DToSlowness
 
@@ -312,9 +312,7 @@ def _build_control_metadata(control):
 
     """
     result = Metadata()
-    weighting_mode(control)
-    for key in _WEIGHTING_KEYS:
-        result.put(key, control.is_defined(key) and control.get_bool(key))
+    copy_weighting_controls(control, result)
     if control.is_defined("use_3d_velocity_model"):
         use_3d_vmodel = control.get_bool("use_3d_velocity_model")
     else:

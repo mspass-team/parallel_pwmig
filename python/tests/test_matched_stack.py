@@ -58,6 +58,18 @@ def test_matched_native_denominator_and_pickle(signed_kernel):
     np.testing.assert_array_equal(adaptive[:, 3:5], matched[:, 3:5])
     np.testing.assert_allclose(adaptive[:, :3], matched[:, :3] * 0.25, rtol=1e-13)
     np.testing.assert_array_equal(adaptive[:, 5], matched[:, 5] * 0.25)
+    control["transverse_guard_km"] = 85.0
+    from pwmigpy.pwmig._stack_mode import weighting_mode
+
+    assert weighting_mode(control) == "residual_psf_transverse_85.0km"
+    guarded = migrate()
+    np.testing.assert_array_equal(guarded[:, 3:5], adaptive[:, 3:5])
+    assert np.any(guarded[:, 5] < adaptive[:, 5])
+    np.testing.assert_array_equal(guarded[:, 5] > 0, adaptive[:, 5] > 0)
+    np.testing.assert_allclose(
+        guarded[:, :3] * adaptive[:, 5:], adaptive[:, :3] * guarded[:, 5:]
+    )
+    control["transverse_guard_km"] = 0.0
     normalized, inverse = normalize_by_solid_angle(adaptive[None, None], 0)
     assert np.array_equal(inverse.mask.ravel(), adaptive[:, 5] == 0)
     expected = np.divide(

@@ -1,4 +1,5 @@
 #include "beam_geometry.h"
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <utility>
@@ -25,6 +26,89 @@ using namespace pwmig::pwmigcore;
 using namespace mspass::seismic;
 using namespace mspass::utility;
 
+// Estimate interference on the migrated scattering plane before the ray
+// grid is interpolated. Never estimate precision from the candidate pulse.
+static void transverse_precision(PWMIGfielddata& field, double guard_km)
+{
+  struct Power { double t=0., r=0.; int count=0; };
+  struct Ray { int i,j; vector<Power> bins; Power total; vector<double> weight; };
+  const auto depth_bin = [&](int i, int j, int k) {
+    const double depth=field.depth(i,j,k);
+    if (!std::isfinite(depth) || depth>6500.)
+      throw MsPASSError("Invalid Earth depth for transverse precision",ErrorSeverity::Invalid);
+    return static_cast<int>(std::max(0.,depth)/guard_km);
+  };
+  vector<Ray> rays;
+  int nbins=0;
+  for(int i=0;i<field.n1;++i)
+    for(int j=0;j<field.n2;++j)
+    {
+      Ray ray{i,j,{},{},{}};
+      for(int k=0;k<field.n3;++k)
+      {
+        const auto v=field.val[i][j][k];
+        if (!(v[5]>0.)) continue;
+        const int b=depth_bin(i,j,k);
+        if (b>=static_cast<int>(ray.bins.size())) ray.bins.resize(b+1);
+        const double t=v[0]/v[5], r=v[1]/v[5];
+        if (!std::isfinite(t*t) || !std::isfinite(r*r))
+          throw MsPASSError("Nonfinite transverse precision input",ErrorSeverity::Invalid);
+        for (auto a : {&ray.bins[b], &ray.total})
+        {
+          a->t+=t*t;
+          a->r+=r*r;
+          ++a->count;
+        }
+      }
+      if (ray.total.count)
+      {
+        nbins=std::max(nbins,static_cast<int>(ray.bins.size()));
+        ray.weight.assign(ray.bins.size(),1.);
+        rays.push_back(std::move(ray));
+      }
+    }
+  // Hold out this block and its neighbours on every ray. The median
+  // radial power stabilizes the inverse when T is nearly silent.
+  vector<double> radial;
+  vector<pair<double*,double>> estimates;
+  for(int b=0;b<nbins;++b)
+  {
+    radial.clear();
+    estimates.clear();
+    for(auto& ray : rays)
+    {
+      const int n=static_cast<int>(ray.bins.size());
+      if (b>=n || !ray.bins[b].count) continue;
+      Power p=ray.total;
+      for(int h=std::max(0,b-1);h<=b+1 && h<n;++h)
+      {
+        const auto& a=ray.bins[h];
+        p.t-=a.t; p.r-=a.r; p.count-=a.count;
+      }
+      if (p.count>0)
+      {
+        radial.push_back(std::max(0.,p.r)/p.count);
+        estimates.emplace_back(&ray.weight[b],std::max(0.,p.t)/p.count);
+      }
+    }
+    if (radial.empty()) continue;
+    auto mid=radial.begin()+radial.size()/2;
+    std::nth_element(radial.begin(),mid,radial.end());
+    const double floor=*mid;
+    if (floor>0.)
+      for(const auto& entry : estimates)
+        *entry.first=floor/(floor+entry.second);
+  }
+  for(const auto& ray : rays)
+    for(int k=0;k<field.n3;++k)
+    {
+      auto v=field.val[ray.i][ray.j][k];
+      if (!(v[5]>0.)) continue;
+      const int b=depth_bin(ray.i,ray.j,k);
+      for(int c : {0,1,2,5}) v[c]*=ray.weight[b];
+    }
+}
+
 template <class Incident>
 PWMIGfielddata migrate_component_impl(ThreeComponentEnsemble& d,
   GCLgrid& parent,
@@ -50,7 +134,12 @@ PWMIGfielddata migrate_component_impl(ThreeComponentEnsemble& d,
   if (psf && station_plane)
     throw MsPASSError("Station-plane decomposition and scalar PSF weighting are mutually exclusive",
                       ErrorSeverity::Invalid);
-  const bool matched = station_plane || psf ||
+  const double guard = control.is_defined("transverse_guard_km")
+    ? control.get_double("transverse_guard_km") : 0.;
+  if (!std::isfinite(guard) || guard<0. || (guard>0. && guard<1.))
+    throw MsPASSError("transverse_guard_km must be zero or at least 1 km",
+                      ErrorSeverity::Invalid);
+  const bool matched = guard>0. || station_plane || psf ||
     (control.is_defined("use_matched_stack_normalization") &&
       control.get_bool("use_matched_stack_normalization"));
   const double VPVSmax(2.0);
@@ -151,6 +240,7 @@ PWMIGfielddata migrate_component_impl(ThreeComponentEnsemble& d,
     }
     pwdgrid.accumulate(dout, beam_weight);
   }
+  if (guard>0.) transverse_precision(pwdgrid,guard);
   return pwdgrid;
 }
 PWMIGfielddata migrate_component(ThreeComponentEnsemble& d,

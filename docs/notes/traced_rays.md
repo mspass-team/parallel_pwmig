@@ -53,6 +53,59 @@ kernels stored on the beams. For example, pass
 Unsupported nodes carry zero illumination. Compare results over
 common supported locations when models differ in coverage.
 
+## Interference estimation in the scattering frame
+
+Set `transverse_guard_km 85.0` in the migration parameter file to try the
+example below. Zero disables it. The migration driver automatically requests
+matched normalization and includes the guard length in the restart identity.
+Use beams with both observed shear components. A radial-only reconstruction
+cannot provide an independent transverse control.
+
+For each residual slowness, the native operator projects the recorded
+displacement into the local scattering frame. In the isotropic single
+P-to-S conversion model the predicted displacement lies in the scattering
+plane. Out-of-plane energy can indicate interference. Dipping, anisotropic
+or multiply scattered structures can also generate transverse arrivals, so
+the operator preserves the signed vector and avoids fitting the candidate
+arrival itself.
+
+Before spatial interpolation, partition the rays into physical depth
+blocks of length g, starting at zero. For each output block, exclude that
+block and its immediate neighbours. On supported samples in the remaining
+blocks compute each ray's mean squared T and R amplitudes after division by
+the matched denominator. Let B be the upper median R power across eligible
+rays of this slowness. Multiply each signed numerator and its matched
+denominator by B / (B + mean(T²)). This is a regularized inverse-variance
+proxy. A ray with no training samples or a zero reference scale keeps unit
+weight. Geometric coverage is unchanged. Choose g large enough to keep the
+pulse out of the training samples. Depth samples need not be independent.
+
+### Elastic controls
+
+The paired replay used the same group-sparse SH and SV receiver functions,
+free-surface transformation, traced paths, aperture PSF and 3,942 beams
+across four USArray layouts. It compared the same native migration with
+the guard disabled and with g = 85 km. No interface picks entered migration.
+The table gives RMS errors in km and the dimensionless amplitude gain
+before and after enabling the guard.
+
+| Solver | Depth | Noisy peak | Noisy flat peak | Independent-noise relief | Relief gain |
+| --- | --- | --- | --- | --- | --- |
+| DGRtm | 410 | 7.63 → 6.67 | 8.47 → 7.75 | 11.98 → 10.19 | 0.77 → 0.80 |
+| SPECFEM3D | 410 | 7.41 → 6.50 | 8.46 → 7.67 | 11.60 → 9.73 | 0.77 → 0.80 |
+| DGRtm | 660 | 7.18 → 6.58 | 7.90 → 6.79 | 9.24 → 7.19 | 0.90 → 0.93 |
+| SPECFEM3D | 660 | 6.84 → 6.68 | 7.91 → 6.98 | 9.31 → 7.16 | 0.90 → 0.93 |
+
+Signed positive peaks were picked within 40 km of nominal depth only for
+scoring. There were 141 and 143 common columns respectively with two or
+more layouts throughout the ±85 km window. Relief subtracts a flat pick
+with the opposite noise draw, then compares the difference with true
+relief. Gain is its regression slope through zero. Both solvers share the
+noise realizations. All 16 within-slowness permutations of the precision
+profiles gave larger relief errors. These are exploratory controls on
+correlated columns. Target-to-flank power contrast increased by only
+0.10–0.31 dB. Transfer to field data and independent directions is untested.
+
 ## Split shear modes on a common S ray
 
 For weak anisotropy with known shear polarizations, supply two modal
