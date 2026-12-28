@@ -106,6 +106,66 @@ profiles gave larger relief errors. These are exploratory controls on
 correlated columns. Target-to-flank power contrast increased by only
 0.10–0.31 dB. Transfer to field data and independent directions is untested.
 
+## Polarization and finite aperture
+
+With a positive guard, `preserve_polarized_shear true` uses the two
+eigenvalues of the uncentred T/R second moment on the training blocks.
+The median major power sets the reference scale and the minor power
+replaces T power in the precision estimate. Single linear polarization
+receives unit weight at any angle, including pure SH. This protects
+polarized conversions and also passes polarized path interference.
+Multiple overlapping conversions can produce nonzero minor power.
+The option is off by default.
+
+For explicit native ray deposits, apply a matched aperture projection
+before combining events. Supply the actual sparse ray-to-cell stencil
+(one row per ray sample, one column per output voxel), including taper.
+Use the same physical depth order and coordinate frame for all inputs.
+The vector components must already share a response convention.
+
+```python
+from pwmigpy.pwmig.raytrace import project_ray_aperture
+
+# Flatten the live six-channel ray samples in stencil row order.
+signed, mass = project_ray_aperture(W, samples[:, :3], samples[:, 5])
+```
+
+With stencil W, signed numerator N and matched exposure D, first form
+m = (Wᵀ N)/(Wᵀ D). Predict each ray from its normalized footprint and
+deposit again, returning Wᵀ diag(D / row_sum(W)) W m and Wᵀ D.
+This operation preserves constant amplitudes and suppresses poorly
+sampled lateral oscillations. It can broaden small structures. It does
+not recover missing spatial frequencies. The explicit stencil call is
+separate from the default GCL interpolation in migrate_event.
+
+### Independent-direction check
+
+The tilt experiment used 32°, 144° and 280° incidence. The relief
+experiment added 201°. The four USArray layouts are placed on a shared
+synthetic model chart. Keep only columns with all directions throughout
+the ±40 km picking interval. The table gives independent-noise relief
+RMS in km for the previous 85 km guard, aperture projection with that
+guard, and projection with polarization protection. Each entry lists
+DGRtm / SPECFEM3D. The noise draws are shared across solvers.
+
+| Model | Depth | Columns | Previous | Projected | Protected + projected |
+| --- | --- | --- | --- | --- | --- |
+| Tilt | 410 | 60 | 11.08 / 10.43 | 8.80 / 8.28 | 9.94 / 9.29 |
+| Tilt | 660 | 83 | 8.74 / 8.53 | 6.54 / 6.24 | 6.26 / 5.94 |
+| Relief | 410 | 36 | 11.34 / 10.92 | 7.89 / 7.21 | 8.34 / 7.86 |
+| Relief | 660 | 59 | 4.61 / 4.49 | 3.44 / 3.37 | 3.83 / 3.72 |
+
+Holding out each direction in turn and keeping its reference image
+fixed, the combined method reduced mean peak disagreement by 0.38–0.87 km.
+Lateral correlation did not consistently improve. For a separate diagnostic,
+remove the spatial mean at each depth and predict the held-out image
+from other directions with a 90 km Gaussian in either model coordinates
+or coordinates rotated into each incident frame. In the clean relief
+case the combined method gave model-frame cosines of 0.65–0.68 and
+incident-frame cosines below zero. In the second noisy tilt draw at
+660 km the incident frame predicted better. These tests measure
+repeatability, not unique separation of path and receiver structure.
+
 ## Split shear modes on a common S ray
 
 For weak anisotropy with known shear polarizations, supply two modal

@@ -28,9 +28,9 @@ using namespace mspass::utility;
 
 // Estimate interference on the migrated scattering plane before the ray
 // grid is interpolated. Never estimate precision from the candidate pulse.
-static void transverse_precision(PWMIGfielddata& field, double guard_km)
+static void transverse_precision(PWMIGfielddata& field, double guard_km, bool polarized)
 {
-  struct Power { double t=0., r=0.; int count=0; };
+  struct Power { double t=0., r=0., tr=0.; int count=0; };
   struct Ray { int i,j; vector<Power> bins; Power total; vector<double> weight; };
   const auto depth_bin = [&](int i, int j, int k) {
     const double depth=field.depth(i,j,k);
@@ -57,6 +57,7 @@ static void transverse_precision(PWMIGfielddata& field, double guard_km)
         {
           a->t+=t*t;
           a->r+=r*r;
+          a->tr+=t*r;
           ++a->count;
         }
       }
@@ -68,12 +69,12 @@ static void transverse_precision(PWMIGfielddata& field, double guard_km)
       }
     }
   // Hold out this block and its neighbours on every ray. The median
-  // radial power stabilizes the inverse when T is nearly silent.
-  vector<double> radial;
+  // principal power stabilizes the inverse for polarized arrivals.
+  vector<double> principal;
   vector<pair<double*,double>> estimates;
   for(int b=0;b<nbins;++b)
   {
-    radial.clear();
+    principal.clear();
     estimates.clear();
     for(auto& ray : rays)
     {
@@ -83,17 +84,27 @@ static void transverse_precision(PWMIGfielddata& field, double guard_km)
       for(int h=std::max(0,b-1);h<=b+1 && h<n;++h)
       {
         const auto& a=ray.bins[h];
-        p.t-=a.t; p.r-=a.r; p.count-=a.count;
+        p.t-=a.t; p.r-=a.r; p.tr-=a.tr; p.count-=a.count;
       }
       if (p.count>0)
       {
-        radial.push_back(std::max(0.,p.r)/p.count);
-        estimates.emplace_back(&ray.weight[b],std::max(0.,p.t)/p.count);
+        // Eigenpowers of the uncentred shear second moment. A polarized
+        // arrival at any angle (including pure SH) has zero minor power.
+        if (!polarized)
+        {
+          principal.push_back(std::max(0.,p.r)/p.count);
+          estimates.emplace_back(&ray.weight[b],std::max(0.,p.t)/p.count);
+          continue;
+        }
+        const double mean=0.5*(p.t+p.r)/p.count;
+        const double split=std::hypot(0.5*(p.t-p.r),p.tr)/p.count;
+        principal.push_back(std::max(0.,mean+split));
+        estimates.emplace_back(&ray.weight[b],std::max(0.,mean-split));
       }
     }
-    if (radial.empty()) continue;
-    auto mid=radial.begin()+radial.size()/2;
-    std::nth_element(radial.begin(),mid,radial.end());
+    if (principal.empty()) continue;
+    auto mid=principal.begin()+principal.size()/2;
+    std::nth_element(principal.begin(),mid,principal.end());
     const double floor=*mid;
     if (floor>0.)
       for(const auto& entry : estimates)
@@ -240,7 +251,9 @@ PWMIGfielddata migrate_component_impl(ThreeComponentEnsemble& d,
     }
     pwdgrid.accumulate(dout, beam_weight);
   }
-  if (guard>0.) transverse_precision(pwdgrid,guard);
+  if (guard>0.)
+    transverse_precision(pwdgrid,guard,control.is_defined("preserve_polarized_shear")
+      && control.get_bool("preserve_polarized_shear"));
   return pwdgrid;
 }
 PWMIGfielddata migrate_component(ThreeComponentEnsemble& d,

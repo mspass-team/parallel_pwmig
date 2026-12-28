@@ -69,6 +69,11 @@ def test_matched_native_denominator_and_pickle(signed_kernel):
     np.testing.assert_allclose(
         guarded[:, :3] * adaptive[:, 5:], adaptive[:, :3] * guarded[:, 5:]
     )
+    control["preserve_polarized_shear"] = True
+    assert weighting_mode(control) == "residual_psf_polarized_85.0km"
+    protected = migrate()
+    assert np.sum(protected[:, 5]) >= np.sum(guarded[:, 5])
+    control["preserve_polarized_shear"] = False
     control["transverse_guard_km"] = 0.0
     normalized, inverse = normalize_by_solid_angle(adaptive[None, None], 0)
     assert np.array_equal(inverse.mask.ravel(), adaptive[:, 5] == 0)
@@ -118,3 +123,14 @@ def test_single_receiver_has_no_slowness_discrimination():
         residual_psf_weights([[0, 0]], [1], [[0, 0], [0.01, 0]], [0.5], [[1, 1]]),
         [1, 1],
     )
+
+
+def test_aperture_preserves_signed_constant_and_missing_cells():
+    from pwmigpy.pwmig.raytrace import project_ray_aperture
+
+    stencil = [[1, 2, 0], [0, 0.5, 0], [0, 0, 0]]
+    weight = np.array([2., 1., 3.])
+    signal = np.array([-1., 2., 0.])
+    signed, mass = project_ray_aperture(stencil, weight[:, None] * signal, weight)
+    np.testing.assert_allclose(mass, [2., 4.5, 0.])
+    np.testing.assert_allclose(signed, mass[:, None] * signal)

@@ -310,3 +310,42 @@ def pack_traced_geometry(
     )
     load_numpy_data(output, np.ascontiguousarray(arrays[:, :, ::-1, :]))
     return output
+
+
+def project_ray_aperture(stencil, numerator, exposure):
+    """Migrate signed ray samples through their local aperture normal operator.
+
+    Each row of the sparse stencil deposits a ray sample into image cells.
+    Row sums carry the quadrature mass. Inputs are the native signed
+    numerator (one or more columns) and matched exposure per sample.
+    Return the stabilized numerator and exposure on the flattened grid.
+    Partition by depth for large arrays, keeping all rays per slice.
+    """
+    from scipy.sparse import csr_matrix
+
+    w = csr_matrix(stencil, dtype=float)
+    n = np.asarray(numerator, dtype=float)
+    d = np.asarray(exposure, dtype=float)
+    if (
+        d.shape != (w.shape[0],)
+        or not d.size
+        or n.ndim not in (1, 2)
+        or n.shape[0] != len(d)
+        or not all(np.isfinite(x).all() for x in (w.data, n, d))
+        or (w.data < 0).any()
+        or (d < 0).any()
+        or np.any(n[d == 0] != 0)
+    ):
+        raise ValueError("Invalid aperture stencil, signed samples or exposure")
+    mass = np.asarray(w.sum(axis=1)).ravel()
+    illumination = w.T @ d
+    gradient = w.T @ n.reshape(len(d), -1)
+    image = np.divide(
+        gradient, illumination[:, None], out=np.zeros_like(gradient),
+        where=illumination[:, None] > 0,
+    )
+    # Predict a ray from its footprint, then apply the matched adjoint.
+    # The two diagonal factors preserve a constant field at a clipped edge.
+    density = np.divide(d, mass, out=np.zeros_like(d), where=mass > 0)
+    projected = w.T @ (density[:, None] * (w @ image))
+    return (projected[:, 0] if n.ndim == 1 else projected), illumination

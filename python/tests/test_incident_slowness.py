@@ -580,6 +580,19 @@ def test_traced_component_preserves_vertical_migration_and_masks_node():
     peak = int(np.argmax(amplitude))
     assert amplitude[peak] > 0.
 
+    # A single linearly polarized shear arrival must survive even when
+    # it lies entirely outside the nominal radial plane.
+    cfg["transverse_guard_km"] = 85.0
+    cfg["preserve_polarized_shear"] = True
+    for direction in ([1., 0., 0.], [0., 1., 0.], [0.6, 0.8, 0.]):
+        records = SeismogramEnsemble(ensemble)
+        records.member[0].data = dmatrix(np.outer(direction, np.cos(lag_clock)))
+        protected = migrate_component_traced(records, *args, traced_field())
+        v = extract_data_array(protected)[2, 2]
+        np.testing.assert_allclose(v[:, 5], v[:, 3] * v[:, 4], atol=1e-12)
+    cfg["transverse_guard_km"] = 0.0
+    cfg["preserve_polarized_shear"] = False
+
     # An east pulse splits equally onto two shear axes at 45 degrees.
     # Compare signed output, including the off-axis cancellation, at the
     # same physical node as the unsplit reference.
