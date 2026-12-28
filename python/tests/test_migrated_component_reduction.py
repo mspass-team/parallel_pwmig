@@ -175,7 +175,7 @@ def test_migrate_event_routes_memory_and_disk_components(
     monkeypatch.setattr(pwmig, "ComputeIncidentWaveRaygrid", lambda *_: p)
     monkeypatch.setattr(pwmig, "receiver_timed_p_grid", lambda *_: boundary)
 
-    def run(client, parallel, save):
+    def run(client, parallel, save, aperture_stencil=None):
         cfg["parallel"] = parallel
         cfg["save_components"] = save
         return pwmig.migrate_event(
@@ -187,6 +187,7 @@ def test_migrate_event_routes_memory_and_disk_components(
             minimum_data=0,
             verbose=True,
             receiver_timing=True,
+            aperture_stencil=aperture_stencil,
             ray_kernel=(lambda beam: RayKernel([-2], beam.dt))
             if submit_window == 2 else None,
         )
@@ -250,6 +251,59 @@ def test_migrate_event_routes_memory_and_disk_components(
             with pytest.raises(MsPASSError, match="border padding") as failure:
                 run(client, True, save)
             assert failure.value.severity == ErrorSeverity.Invalid
+        if submit_window == 2:
+            from scipy.sparse import csr_matrix
+            from pwmigpy.ccore.gclgrid import extract_data_array
+
+            expected = {}
+
+            def aperture(gridid, native_raygrid, output_image):
+                ray = extract_data_array(native_raygrid).reshape(-1, 6)
+                weight = gridid + 1
+                expected[gridid] = weight * ray.sum(axis=0)
+                rows = np.arange(len(ray))
+                columns = np.zeros(len(ray), dtype=int)
+                shape = (len(ray), output_image.n1 * output_image.n2 * output_image.n3)
+                return csr_matrix((np.full(len(ray), weight), (rows, columns)), shape=shape)
+
+            cfg["border_padding"] = padding
+            with pytest.raises(ValueError, match="requires matched weighting"):
+                run(None, False, False, aperture)
+            cfg["use_matched_stack_normalization"] = True
+            with pytest.raises(ValueError, match="requires in-memory accumulation"):
+                run(None, True, True, aperture)
+            try:
+                projected_serial = run(None, False, False, aperture)
+                assert set(expected) == set(beams)
+                expected_value = sum(expected.values())
+                assert np.any(expected_value[:3] < 0)
+                assert expected_value[5] > 0
+                from scipy.sparse import eye
+
+                opts = dict(
+                    mspass_client=MsPASS(None), dbname="fixture", sid="event",
+                    pf=cfg, output_image_name="joint", minimum_data=0,
+                    receiver_timing=True, aperture_stencil=aperture,
+                    ray_kernel=lambda beam: RayKernel([-2], beam.dt),
+                )
+                size = out_nodes.n1 * out_nodes.n2
+                joint = pwmig.migrate_directions(
+                    [opts, opts], [eye(size), eye(size)], damping=1.0
+                )
+                np.testing.assert_allclose(joint["path"], 0.0, atol=1e-10)
+                np.testing.assert_allclose(
+                    joint["receiver"].flat[0], expected_value[1] / expected_value[5]
+                )
+                expected.clear()
+                projected_dask = run(client, True, False, aperture)
+                assert set(expected) == set(beams)
+            finally:
+                cfg["use_matched_stack_normalization"] = False
+            for projected in (projected_serial, projected_dask):
+                values = extract_data_array(projected).reshape(-1, 6)
+                np.testing.assert_allclose(values[0], expected_value)
+                assert np.count_nonzero(values[1:]) == 0
+
     # Inspect the original objects to detect mutable query reuse, even if
     # Dask serialized each argument before the next mutation.
     assert [query["gridid"] for query in submitted_queries] == [0, 1, 0, 1]

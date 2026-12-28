@@ -19,7 +19,9 @@ from mspasspy.util.seismic import print_metadata
 from obspy.taup import TauPyModel
 from obspy.geodetics import gps2dist_azimuth, kilometers2degrees
 
-from pwmigpy.ccore.gclgrid import GCLvectorfield3d, GCLscalarfield3d
+from pwmigpy.ccore.gclgrid import (
+    GCLvectorfield3d, GCLscalarfield3d, extract_data_array, load_numpy_data,
+)
 from pwmigpy.ccore.seispp import RayPathSphere
 from pwmigpy.ccore.pwmigcore import (
     SlownessVectorMatrix,
@@ -569,6 +571,7 @@ def _migrate_component_parallel(
     monitor_memory=False,
     ray_kernel=None,
     traced_geometry=None,
+    return_gridid=False,
 ):
     """
     This small function is mostly a wrapper for the C++ function
@@ -658,8 +661,9 @@ def _migrate_component_parallel(
         foff = safe_append(output_filename, pwdgrid)
         del pwdgrid
         return [query, output_filename, foff]
-    else:
-        return pwdgrid
+    if return_gridid:
+        return query["gridid"], pwdgrid
+    return pwdgrid
 
 
 def verify_model_is_perturbations(umod3d, threshold=3.0) -> bool:
@@ -1147,6 +1151,47 @@ def load_velocity_models(db, pf, load_3d_models=False):
     return [Vp1d, Vs1d, Up3d, Us3d]
 
 
+class _ApertureIntegral:
+    """Stream matched aperture moments without retaining completed ray grids."""
+
+    def __init__(self, field, stencil):
+        import numpy as np
+        from scipy.sparse import csr_matrix
+
+        self.field = field
+        self.stencil = stencil
+        self.shape = (field.n1, field.n2, field.n3, 6)
+        size = math.prod(self.shape[:3])
+        self.data = np.zeros((size, 6))
+        self.normal = csr_matrix((size, size))
+
+    def add(self, gridid, rays):
+        import numpy as np
+        from scipy.sparse import csr_matrix
+
+        if rays.nv != 6:
+            raise ValueError("Aperture projection requires a six-channel matched ray grid")
+        values = extract_data_array(rays).reshape(-1, 6)
+        w = csr_matrix(self.stencil(gridid, rays, self.field), dtype=float)
+        if w.shape != (len(values), len(self.data)):
+            raise ValueError("Aperture stencil must map every ray-grid row to the output grid")
+        if (not np.isfinite(w.data).all() or (w.data < 0).any()
+                or not np.isfinite(values).all() or (values[:, 5] < 0).any()):
+            raise ValueError("Invalid aperture samples or weights")
+        mass = np.asarray(w.sum(axis=1)).ravel()
+        scale = np.divide(values[:, 5], mass, out=np.zeros_like(mass), where=mass > 0)
+        self.data += w.T @ values
+        self.normal += w.T @ w.multiply(scale[:, None])
+
+    def finish(self):
+        import numpy as np
+
+        d = self.data[:, 5:]
+        n = self.data[:, :3]
+        n[:] = self.normal @ np.divide(n, d, out=np.zeros_like(n), where=d > 0)
+        load_numpy_data(self.field, self.data.reshape(self.shape))
+
+
 def migrate_event(
     mspass_client,
     dbname,
@@ -1163,6 +1208,7 @@ def migrate_event(
     traced_geometry=None,
     ps_phase_gradient=False,
     transport_s_polarization=False,
+    aperture_stencil=None,
 ):
     """
     Top level map function for pwmig.   pwmig is a "prestack" method
@@ -1188,6 +1234,13 @@ def migrate_event(
       and physical deposition points. Explicit and stored ray kernels may
       shape the response around a traced lag when every delay knot is zero.
       Each Dask task receives its own field.
+    :param aperture_stencil: Optional callable accepting gridid, native ray
+      grid and output image. Return a sparse matrix with one row per native
+      node and one column per output node, both flattened in C order
+      (i, j, k with k changing fastest). The driver projects the signed
+      numerators and matched exposure before stacking. Geometry diagnostics
+      use the stencil transpose. Requires matched weighting and in-memory
+      accumulation in serial or Dask.
     :param transport_s_polarization: Parallel transport the receiver
       polarization basis along a traced S path. Requires traced_geometry.
     :param ps_phase_gradient: Use the differential Ps phase gradient
@@ -1284,6 +1337,13 @@ def migrate_event(
     source_collection = pf.get_string("source_collection")
     accumulate = pf.get_bool("accumulate")
     save_components = pf.get_bool("save_components")
+    if aperture_stencil is not None:
+        if not callable(aperture_stencil):
+            raise TypeError("aperture_stencil must be callable")
+        if save_components or not accumulate:
+            raise ValueError("aperture_stencil requires in-memory accumulation")
+        if weighting_mode(pf) == "solid_angle":
+            raise ValueError("aperture_stencil requires matched weighting")
     parallel = pf.get_bool("parallel")
     clear_scratch_data = pf.get_bool("clear_scratch_data")
     save_component_directory = pf.get_string("save_component_directory")
@@ -1481,6 +1541,8 @@ def migrate_event(
         del imggrid
         migrated_image.zero()
         migrated_image.name = output_image_name
+        if aperture_stencil is not None:
+            aperture = _ApertureIntegral(migrated_image, aperture_stencil)
     # used only if save_components is true but tiny cost to just create it
     # to avoid logic errors downstream
     pickle_file_offset_list = list()
@@ -1593,6 +1655,7 @@ def migrate_event(
                 verbose=verbose,
                 file_rootpath=root_scratch_filename,
                 monitor_memory=monitor_memory,
+                return_gridid=aperture_stencil is not None,
                 pure=False,
             )
             for gridid in gridid_list
@@ -1608,8 +1671,11 @@ def migrate_event(
                 for component in results:
                     if save_components:
                         pickle_file_offset_list.append(component)
-                    else:
+                    elif aperture_stencil is None:
                         migrated_image += component
+                    else:
+                        gridid, native_raygrid = component
+                        aperture.add(gridid, native_raygrid)
         finally:
             for future in common:
                 future.release()
@@ -1659,11 +1725,50 @@ def migrate_event(
             )
             t2 = time.time()
             _validate_migration_component(pwdgrid, f"event {sid!r}, gridid {gridid!r}")
-            migrated_image += pwdgrid
+            if aperture_stencil is not None:
+                aperture.add(gridid, pwdgrid)
+            else:
+                migrated_image += pwdgrid
             t3 = time.time()
             if verbose:
                 print("Time to read data=", t1 - t0)
                 print("Time to run migrate_component=", t2 - t1)
                 print("Time to sum grids=", t3 - t2)
-    # this return needs to move after assimilating parallel summer
+    if aperture_stencil is not None:
+        aperture.finish()
     return migrated_image
+
+
+def migrate_directions(events, rotations, *, damping, steps=20):
+    """Run migrate_event for each direction and separate the radial images.
+
+    events is a sequence of migrate_event keyword dictionaries. Each must
+    return a matched field on the same geographic grid. rotations maps the
+    incident frame to flattened (i, j) nodes for each direction. The final
+    axis retains native GCL depth order. Provide directionally distinct
+    illumination and a positive damping chosen without the test direction.
+    """
+    import numpy as np
+    from pwmigpy.pwmig.raytrace import separate_directional_paths
+
+    events, rotations = list(events), list(rotations)
+    if len(events) < 2 or len(events) != len(rotations):
+        raise ValueError("Supply one incident transform per direction")
+    numerators, exposures = [], []
+    first = None
+    for options in events:
+        field = migrate_event(**options)
+        if field is None or field.nv != 6:
+            raise ValueError("Each direction must return a matched migration grid")
+        if first is None:
+            first = field
+        elif not first.same_coordinates(field):
+            raise ValueError("All directions must share geographic coordinates")
+        a = extract_data_array(field).reshape(-1, field.n3, 6)
+        numerators.append(a[..., 1].copy())
+        exposures.append(a[..., 5].copy())
+    receiver, path, weight = separate_directional_paths(
+        numerators, exposures, rotations, damping=damping, steps=steps
+    )
+    shape = (first.n1, first.n2, first.n3)
+    return dict(receiver=receiver.reshape(shape), path=path, exposure=weight.reshape(shape))

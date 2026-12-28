@@ -349,3 +349,65 @@ def project_ray_aperture(stencil, numerator, exposure):
     density = np.divide(d, mass, out=np.zeros_like(d), where=mass > 0)
     projected = w.T @ (density[:, None] * (w @ image))
     return (projected[:, 0] if n.ndim == 1 else projected), illumination
+
+
+def separate_directional_paths(numerators, exposures, rotations, *, damping, steps=20):
+    """Jointly estimate geographic response and incident-frame interference.
+
+    Arrays have shape (directions, geographic cells, samples). For each
+    direction a sparse interpolation matrix maps a shared incident-frame
+    grid onto the geographic grid. Inputs are matched migration numerators
+    and exposure. Solve each depth independently, eliminating geographic
+    amplitudes exactly and applying CG to the regularized path system.
+    Damping is relative to the mean positive exposure at each depth.
+    """
+    from scipy.sparse import csr_matrix
+
+    n, w = (np.asarray(x, dtype=float) for x in (numerators, exposures))
+    ops = [csr_matrix(a, dtype=float) for a in rotations]
+    if (
+        n.ndim != 3 or n.shape != w.shape or min(n.shape) < 1
+        or len(ops) != len(n) or len(ops) < 2
+        or not np.isfinite(n).all() or not np.isfinite(w).all()
+        or (w < 0).any() or (n[w == 0] != 0).any()
+        or not np.isfinite(damping) or damping <= 0
+        or not isinstance(steps, int) or steps <= 0
+    ):
+        raise ValueError("Invalid directional migration inputs or regularization")
+    shape = (n.shape[1], ops[0].shape[1])
+    for op in ops:
+        if (op.shape != shape or not np.isfinite(op.data).all()
+                or (op.data < 0).any() or not np.allclose(op.sum(axis=1), 1)):
+            raise ValueError("Expected normalized incident-frame interpolation rows")
+    total = w.sum(axis=0)
+    ridge = damping * total.sum(axis=0) / np.maximum((w > 0).sum(axis=(0, 1)), 1)
+
+    def average(x):
+        return np.divide(x.sum(axis=0), total, out=np.zeros_like(total), where=total > 0)
+
+    def adjoint(x):
+        return sum(op.T @ row for op, row in zip(ops, x))
+
+    def predict(x):
+        return np.stack([op @ x for op in ops])
+
+    residual = adjoint(n - w * average(n))
+    path = np.zeros_like(residual)
+    direction = residual.copy()
+    power = np.sum(residual**2, axis=0)
+    threshold = 1e-16 * power
+    for _ in range(steps):
+        live = power > threshold
+        if not live.any():
+            break
+        y = w * predict(direction)
+        action = adjoint(y - w * average(y)) + ridge * direction
+        curvature = np.sum(action * direction, axis=0)
+        alpha = np.divide(power, curvature, out=np.zeros_like(power), where=live)
+        path += alpha * direction
+        residual -= alpha * action
+        updated = np.sum(residual**2, axis=0)
+        direction *= np.divide(updated, power, out=np.zeros_like(power), where=live)
+        direction += residual
+        power = updated
+    return average(n - w * predict(path)), path, total

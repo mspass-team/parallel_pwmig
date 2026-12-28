@@ -134,3 +134,19 @@ def test_aperture_preserves_signed_constant_and_missing_cells():
     signed, mass = project_ray_aperture(stencil, weight[:, None] * signal, weight)
     np.testing.assert_allclose(mass, [2., 4.5, 0.])
     np.testing.assert_allclose(signed, mass[:, None] * signal)
+
+
+def test_directional_path_elimination_matches_dense_ridge():
+    from pwmigpy.pwmig.raytrace import separate_directional_paths
+
+    rotations = [np.eye(3), np.roll(np.eye(3), 1, axis=0), np.eye(3)[::-1]]
+    x = np.array([1., -2., 3.])
+    path = np.array([4., -2., -2.])
+    data = np.array([x + r @ path for r in rotations])
+    result, nuisance, _ = separate_directional_paths(
+        data[..., None], np.ones((*data.shape, 1)), rotations, damping=0.1
+    )
+    design = np.vstack([np.hstack([np.eye(3), r]) for r in rotations])
+    penalty = np.diag([0.] * 3 + [0.1] * 3)
+    expected = np.linalg.solve(design.T @ design + penalty, design.T @ data.ravel())
+    np.testing.assert_allclose(np.r_[result[:, 0], nuisance[:, 0]], expected)

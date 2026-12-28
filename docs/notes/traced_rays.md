@@ -135,8 +135,14 @@ m = (Wᵀ N)/(Wᵀ D). Predict each ray from its normalized footprint and
 deposit again, returning Wᵀ diag(D / row_sum(W)) W m and Wᵀ D.
 This operation preserves constant amplitudes and suppresses poorly
 sampled lateral oscillations. It can broaden small structures. It does
-not recover missing spatial frequencies. The explicit stencil call is
-separate from the default GCL interpolation in migrate_event.
+not recover missing spatial frequencies. To use the projection inside `migrate_event`, pass
+`aperture_stencil=make_stencil` and use in-memory matched accumulation.
+The callable receives the residual grid ID, the native ray field and the
+destination field. Return a sparse matrix with native rows and destination
+columns flattened in C order. The driver accumulates the sparse normal matrix and raw sums across all
+residual grids before applying the projection once. This requires local
+sparse stencils to bound memory. Without the callback, GCL interpolation
+remains in use.
 
 ### Independent-direction check
 
@@ -165,6 +171,53 @@ case the combined method gave model-frame cosines of 0.65–0.68 and
 incident-frame cosines below zero. In the second noisy tilt draw at
 660 km the incident frame predicted better. These tests measure
 repeatability, not unique separation of path and receiver structure.
+
+### Joint direction inversion and smoothing control
+
+For matched in-memory event migrations, supply one dictionary of
+`migrate_event` keyword arguments per direction. Provide one sparse
+interpolation matrix per direction with unit row sums, mapping a common
+incident-frame grid into the geographic grid. Each row corresponds to
+one flattened horizontal (i, j) node. Use the same physical origin and
+rotate the horizontal coordinates by the measured incoming azimuth.
+The following call illustrates a trial damping, not a selected default.
+
+```python
+from pwmigpy.pwmig.pwmig import migrate_directions
+
+result = migrate_directions(events, rotations, damping=1.0)
+receiver, path = result["receiver"], result["path"]
+```
+
+For each depth fit the signed radial observation as a geographic image
+plus a rotated path image. Eliminate the geographic image by its exact
+exposure-weighted mean at each CG step. Penalize path energy relative
+to mean positive exposure. Modes invariant under all rotations cannot
+be uniquely attributed. The penalty assigns the common plane to the
+receiver. Unsupported receiver samples have zero exposure. Dask runs
+the migration tasks and the direction solve runs on the driver.
+
+The four-direction replay used 90 km Gaussian interpolation of the
+rotated coordinates and 20 steps. With each direction withheld, none
+of the path penalties 0.1, 1 and 10 consistently reduced lateral waveform
+prediction error below the matched Gaussian control. Keep the joint
+solve experimental.
+
+For a smoothing control, match the illumination-weighted second lateral
+moment of the discrete aperture operator at each depth within 0.5%.
+Smooth numerator and exposure separately. On the common four-direction
+footprint, independent-noise relief RMS in km was:
+
+| Solver | Depth | Native guard | Gaussian | Aperture |
+| --- | --- | ---: | ---: | ---: |
+| DGRtm | 410 | 11.34 | 7.83 | 7.89 |
+| SPECFEM3D | 410 | 10.92 | 7.11 | 7.21 |
+| DGRtm | 660 | 4.61 | 3.21 | 3.44 |
+| SPECFEM3D | 660 | 4.49 | 3.15 | 3.37 |
+
+This comparison uses the 85 km guard without polarization protection.
+The lower error is consistent with smoothing. It provides no evidence
+of improved short-wavelength resolution.
 
 ## Split shear modes on a common S ray
 
