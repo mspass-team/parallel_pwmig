@@ -374,6 +374,61 @@ contrast change was +1.32 dB, with a raw cosine change of −0.033.
 The observed deep-flank deficit and the d410 direction results limit
 the interpretation. No automatic change to existing workflows is made.
 
+![Effects of the sector stack with 3-D timing across all eight USArray regions](comparison/regional-3d.png)
+
+## Controlled elastic wavefields with recorded noise
+
+The two-direction test used 72 USArray receivers for each of Great Lakes
+208672 and Southeast 197902. Their incident azimuths differ by 169°. Each
+solver propagated the same 0.09 Hz source in five 3-D models. All scoring
+uses the 32 d410 and 57 d660 columns supported by both beam apertures
+through ±85 km. We measured the signed maximum within ±40 km of each
+nominal depth and used three-point interpolation on the 5 km grid.
+Prescribed relief enters only during scoring.
+
+For the one-shaper sector stack, adding the smooth 3-D perturbation to
+the layered model raised clean d660 depth RMSE from 2.55 to 5.47 km in
+DGRtm and from 1.83 to 5.29 km in SPECFEM3D. Adding the compact path
+scatterers changed the errors to 5.56 and 5.43 km. A separate transmission
+test held the incident field at 40 km fixed. In that model, adding
+crustal reverberations to first transmission changed the noisy d660
+RMSE by less than 0.15 km in either solver. The full crustal change
+also alters direct phase, transmission and free-surface rotation.
+
+The table uses the complete crust, both path perturbations and the
+undulating interfaces. Each entry averages two RMSEs from disjoint
+recorded noise donors. The input SV and known-source controls use the
+same beam path as the group-sparse beam result. All broad controls
+use 0.045–0.220 Hz analysis on 0.5 s samples. The field input has a
+different source spectrum and 20 Hz sampling.
+
+| Input and migration | DGRtm d660 RMSE (km) | SPECFEM3D d660 RMSE (km) |
+| --- | ---: | ---: |
+| Filtered SV, matched beams | 8.18 | 8.04 |
+| Known incident pulse inverse, matched beams | 9.43 | 9.27 |
+| Station group sparse, matched beams | 8.41 | 8.82 |
+| Same RFs, compensated 1-D sector stack | 6.63 | 6.69 |
+| Same sector stack, specular 3-D correction | 6.23 | 4.39 |
+| Same sector stack, 3-D correction for each admitted ray | 5.35 | 4.46 |
+
+The narrow-band entries in the CSV use 0.064–0.120 Hz. They are a
+source-band sensitivity check. The incident pulse limits their
+transferability to the field.
+
+The last two rows use the known smooth component of the synthetic
+velocity perturbation with a common pulse-support mask. The specular
+test supplies one shift per station and depth. The last row integrates
+the S perturbation along each offset-dependent refracted path as a
+diagnostic. The field experiment uses the specular approximation with
+an independent model. The [stage measurements](comparison/elastic-stages.csv)
+separate the timing controls and the measurement controls on this geometry.
+
+Even with lower absolute depth error, the independent-noise rough-minus-flat
+d660 correlation for the 1-D sector stack was only 0.48 and 0.61 in the two
+solvers. Its d410 correlations were 0.12 and 0.13. The two noisy flat
+images alone differed by 8.62 and 7.17 km RMS at d660. These controls
+limit claims about resolved topography.
+
 ## Independent controls
 
 On a 610.23 km horizontal weak boundary in a uniform medium with
