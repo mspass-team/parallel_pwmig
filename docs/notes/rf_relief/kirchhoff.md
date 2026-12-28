@@ -376,6 +376,97 @@ the interpretation. No automatic change to existing workflows is made.
 
 ![Effects of the sector stack with 3-D timing across all eight USArray regions](comparison/regional-3d.png)
 
+## Directional phase weighting
+
+Use the linear image for amplitude measurements. A second signed volume
+highlights conversions that arrive in phase from different directions.
+It uses the same rays, differential delays, signed radiation factors and
+aperture. No picked interface, horizon depth or trace shift enters the stack.
+
+Enable the quadrature channel on each sector reduction. The batches below
+use the same MsPASS inputs and Dask futures as the [station example](#station-records-and-dask).
+
+```python
+from pwmigpy.pwmig.kirchhoff import migrate_ps, stack_ps_sectors
+
+sectors = (
+    migrate_ps(batches, client=client, quadrature=True)
+    for batches in batches_by_direction
+)
+out = stack_ps_sectors(sectors, basis)
+amplitude = out["image"]
+detection = out["phase_weighted"]
+coverage = out["effective_sectors"]
+```
+
+A Hilbert transform in **trace time** provides the second component.
+Each RF is zero padded to twice its sample count, transformed and cropped
+to its original clock. The same weighted adjoint migrates both components.
+The extra channel adds one adjoint application and one real gradient tile
+per batch. The Dask reduction combines gradients before extracting phase.
+
+With the same projected illumination Dₛ and real gradient Gₛ as above,
+let Hₛ be the projected quadrature gradient and wₛ = √Dₛ.
+For N locally supported sectors the imaging condition is
+
+    Zₛ = Gₛ + i Hₛ
+    S  = Σ(Gₛ / wₛ) / √N
+    C  = |Σ wₛ Zₛ / |Zₛ|| / Σ wₛ
+    N_eff = (Σ wₛ)² / Σ wₛ²
+    phase_weighted = C S
+
+The real score S keeps the sign of the linear stack. Its √N denominator
+uses the noise scaling of independent sectors with similar standardized
+variance. Correlated coda and approximate illumination limit that model.
+The [phase-weighted stack](https://academic.oup.com/gji/article/130/2/497/760640)
+enters once, through the magnitude of the weighted mean phasor C. A zero
+phasor contributes zero to the sum. With one supported sector and a nonzero phasor, C equals one
+even for pure noise. Inspect `effective_sectors` and enforce independent
+acquisition support. Neither S nor C is a calibrated probability.
+
+### Paired field and elastic checks
+
+The [regional changes](comparison/phase-effects.csv) compare C S to the
+linear 3-D sector image on the same 1,006 and 1,125 columns described
+above. Both direction folds compute their own phasors and normalization.
+The entries are medians of eight within-region differences.
+
+| Horizon | Contrast (dB) | Deep flank (dB) | Width (km) | Raw cosine | Demeaned cosine | Directional depth RMS (km) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| d410 | +3.29 | +3.03 | −0.38 | +0.002 | +0.092 | +0.13 |
+| d660 | +2.83 | +3.84 | −0.59 | −0.039 | +0.010 | +0.25 |
+
+All eight regions gained contrast at both depths. Width changes are
+smaller than the 5 km sampling interval. The linear image remains the
+reference for depth, polarity and directional repeatability.
+
+To isolate C, keep S fixed. Its median contrast gain from C alone was
+2.66 and 2.08 dB at d410 and d660. Applying an independent uniform phase
+rotation to each complete sector before forming C gave −0.52 and −0.34 dB.
+Permuting the lateral columns of C while preserving depth gave +3.27 and
++2.72 dB. Each control uses 99 draws per region and the median of regional
+medians. The last CSV column independently permutes the phasors in each
+sector while keeping local illumination fixed. **The detector emphasizes a regional conversion. These controls
+do not establish finer lateral resolution.**
+
+In the [elastic controls](comparison/phase-elastic.csv), the mean d660
+rough-minus-flat RMS error across both solvers and two independent noise
+pairings decreased from 8.71 to 8.23 km. The amplitude ratio changed from
+1.08 to 1.00 and spatial correlation from 0.52 to 0.54. At d410 the
+correlation stayed low (0.13 to 0.12). The tests use the same specular
+3-D delays and the same noise donors described below. These comparisons
+are exploratory.
+
+![Great Lakes and Southeast plans with coherence](comparison/phase-plan.png)
+
+![Signed depth sections and vertical profiles](comparison/phase-section.png)
+
+The plans and sections use the direction-matched masks. The two scores
+share the 99.5th percentile of absolute S over the four displayed volumes.
+The linear amplitude has its own scale. All products are evaluated on the
+native chart before geographic interpolation. The earlier master comparison
+uses its own event-by-event intersection.
+
 ## Controlled elastic wavefields with recorded noise
 
 The two-direction test used 72 USArray receivers for each of Great Lakes

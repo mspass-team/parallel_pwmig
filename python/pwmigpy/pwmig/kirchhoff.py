@@ -18,6 +18,7 @@ from operator import add, index
 
 import numpy as np
 from scipy.fft import dctn, idctn
+from scipy.signal import hilbert
 from scipy.sparse.linalg import LinearOperator, cg
 
 _BLOCK_CELLS = 1 << 18
@@ -429,7 +430,7 @@ class PsKirchhoff:
         return cls(lags, gains, wavelet, dt, starts, count), values
 
 
-def _migration_batch(batch):
+def _migration_batch(batch, quadrature=False):
     operator, data, precision = batch
     if not isinstance(operator, PsKirchhoff):
         raise ValueError(
@@ -437,6 +438,11 @@ def _migration_batch(batch):
         )
     weights = operator._precision(precision)
     gradient, illumination = operator.migrate(data, weights)
+    if quadrature:
+        traces = np.where(weights[:, None] > 0, _real(data, "data"), 0.0)
+        analytic = hilbert(traces, N=2 * operator.npts, axis=-1)
+        gradient = gradient.astype(complex)
+        gradient.imag = operator._stack(analytic.imag[:, : operator.npts], weights)
     return operator, weights, gradient, illumination
 
 
@@ -520,7 +526,9 @@ def _image_result(gradient, illumination, iterations, damping, basis, normal):
     return result
 
 
-def migrate_ps(batches, *, iterations=0, damping=0.0, client=None, basis=None):
+def migrate_ps(
+    batches, *, iterations=0, damping=0.0, client=None, basis=None, quadrature=False
+):
     """Jointly migrate observation batches/events on one common image tile.
 
     Each batch contains `(PsKirchhoff, data, precision)`. Operators must
@@ -532,7 +540,10 @@ def migrate_ps(batches, *, iterations=0, damping=0.0, client=None, basis=None):
 
     Supplying a basis also returns its adjoint action on the gradient
     in `projected`. The unfiltered illumination continues to refer to the
-    original voxel basis.
+    original voxel basis. With `quadrature=True`, also return the raw adjoint
+    of the Hilbert-transformed RF traces, using the same precision. The
+    traces are zero padded to twice their original sample count and cropped
+    to the original clock after transformation.
 
     With positive `iterations`, run conjugate gradients for at most that
     many steps and return `image`. The optional `basis` must be a
@@ -559,11 +570,25 @@ def migrate_ps(batches, *, iterations=0, damping=0.0, client=None, basis=None):
     if basis is not None and not callable(basis):
         raise ValueError("basis must be a self-adjoint callable")
 
+    def finish(total, normal):
+        gradient, illumination = total
+        if quadrature and not np.isfinite(gradient.imag).all():
+            raise ValueError("Joint Kirchhoff quadrature must be finite")
+        real_gradient = gradient.real.copy() if quadrature else gradient
+        result = _image_result(
+            real_gradient, illumination, iterations, damping, basis, normal
+        )
+        if quadrature:
+            result["quadrature"] = gradient.imag.copy()
+        return result
+
     if client is None:
         operators = []
         total = None
         for batch in batches:
-            operator, weights, gradient, illumination = _migration_batch(batch)
+            operator, weights, gradient, illumination = _migration_batch(
+                batch, quadrature
+            )
             if total is None:
                 total = gradient, illumination
             else:
@@ -584,14 +609,16 @@ def migrate_ps(batches, *, iterations=0, damping=0.0, client=None, basis=None):
                 result += operator.normal(model, weights)
             return result
 
-        return _image_result(*total, iterations, damping, basis, normal)
+        return finish(total, normal)
 
     with ExitStack() as resident:
         states = []
         with ExitStack() as owned:
             parts = []
             for batch in batches:
-                prepared = client.submit(_migration_batch, batch, pure=False)
+                prepared = client.submit(
+                    _migration_batch, batch, quadrature, pure=False
+                )
                 owned.callback(prepared.release)
                 contribution = client.submit(_gradient_pair, prepared, pure=False)
                 owned.callback(contribution.release)
@@ -615,7 +642,19 @@ def migrate_ps(batches, *, iterations=0, damping=0.0, client=None, basis=None):
                     actions.append(action)
                 return _dask_tile_sum(client, actions, add, owned)
 
-        return _image_result(*total, iterations, damping, basis, normal)
+        return finish(total, normal)
+
+
+def _weighted_unit_phasor(real, imag, weight):
+    # Scaling first keeps the norm finite even for values near the float limits.
+    real, imag = np.asarray(real, dtype=float), np.asarray(imag, dtype=float)
+    scale = np.maximum(np.abs(real), np.abs(imag))
+    nonzero = scale > 0
+    unit = np.zeros(real.shape, dtype=complex)
+    np.divide(real, scale, where=nonzero, out=unit.real)
+    np.divide(imag, scale, where=nonzero, out=unit.imag)
+    norm = np.hypot(unit.real, unit.imag)
+    return unit * np.divide(weight, norm, where=nonzero, out=scale)
 
 
 def stack_ps_sectors(sectors, basis):
@@ -631,6 +670,12 @@ def stack_ps_sectors(sectors, basis):
     illumination, normalized by the sum of those square roots. This is
     a local illumination approximation. The weight and usable sector
     count are zero where no sector contributes.
+
+    When every sector includes quadrature, also return the signed `score`
+    normalized by the square root of the sector count, the coherence of
+    unit phasors weighted by square-root illumination, and their product
+    (`phase_weighted`). `effective_sectors` measures the concentration of
+    the same weights. These fields are zero outside usable support.
     """
     if not callable(basis):
         raise ValueError("basis must be callable")
@@ -638,11 +683,17 @@ def stack_ps_sectors(sectors, basis):
     for sector in sectors:
         gradient = _real(sector["gradient"], "sector gradient")
         illumination = _real(sector["illumination"], "sector illumination")
+        has_quadrature = "quadrature" in sector
         if shape is None:
             shape = gradient.shape
             numerator = np.zeros(shape)
             weight = np.zeros(shape)
             count = np.zeros(shape, dtype=np.int64)
+            phase = np.zeros(shape, dtype=complex) if has_quadrature else None
+            if has_quadrature:
+                weight_norm = np.zeros(shape)
+        if has_quadrature != (phase is not None):
+            raise ValueError("Every sector must supply quadrature when any sector does")
         if (
             len(shape) != 3
             or not all(shape)
@@ -658,6 +709,10 @@ def stack_ps_sectors(sectors, basis):
             raise ValueError(
                 "Sector gradients and nonnegative illumination must be finite"
             )
+        if has_quadrature:
+            quadrature = _real(sector["quadrature"], "sector quadrature")
+            if quadrature.shape != shape or not np.isfinite(quadrature).all():
+                raise ValueError("Sector quadrature must be finite on the input grid")
         if not np.any(illumination):
             continue
         projected_gradient = _real(basis(gradient), "projected sector gradient")
@@ -684,6 +739,22 @@ def stack_ps_sectors(sectors, basis):
         )
         weight += root
         count += usable
+        if has_quadrature:
+            projected_quadrature = _real(
+                basis(quadrature), "projected sector quadrature"
+            )
+            if (
+                projected_quadrature.shape != shape
+                or not np.isfinite(projected_quadrature).all()
+            ):
+                raise ValueError(
+                    "Projected sector quadrature must be finite on the grid"
+                )
+
+            phase[usable] += _weighted_unit_phasor(
+                projected_gradient[usable], projected_quadrature[usable], root[usable]
+            )
+            np.hypot(weight_norm, root, out=weight_norm)
     if shape is None:
         raise ValueError("At least one sector is required")
     if not np.isfinite(numerator).all() or not np.isfinite(weight).all():
@@ -691,4 +762,21 @@ def stack_ps_sectors(sectors, basis):
     image = np.divide(numerator, weight, where=weight > 0, out=np.zeros(shape))
     if not np.isfinite(image).all():
         raise ValueError("The stacked sector image must be finite")
-    return {"image": image, "weight": weight, "sector_count": count}
+    result = {"image": image, "weight": weight, "sector_count": count}
+    if phase is not None:
+        supported = count > 0
+        score = np.divide(
+            numerator, np.sqrt(count), where=supported, out=np.zeros(shape)
+        )
+        np.divide(phase.real, weight, where=supported, out=phase.real)
+        np.divide(phase.imag, weight, where=supported, out=phase.imag)
+        coherence = np.clip(np.abs(phase), 0.0, 1.0)
+        coherence[(count == 1) & (coherence > 0)] = 1.0
+        effective = np.divide(weight, weight_norm, where=supported, out=np.zeros(shape))
+        result.update(
+            score=score,
+            phase_coherence=coherence,
+            phase_weighted=score * coherence,
+            effective_sectors=effective**2,
+        )
+    return result

@@ -6,8 +6,9 @@ import numpy as np
 import pytest
 from dask import compute, delayed
 from mspasspy.ccore.seismic import Seismogram, SeismogramEnsemble, TimeReferenceType
+from scipy.signal import hilbert
 
-from pwmigpy.pwmig.kirchhoff import PsKirchhoff
+from pwmigpy.pwmig.kirchhoff import PsKirchhoff, migrate_ps, stack_ps_sectors
 
 
 def _dense(coordinates, gain, wavelets, npts):
@@ -145,7 +146,7 @@ def test_nonfinite_geometry_and_unsupported_wavelet_support():
 
 
 def test_signed_plane_response_and_joint_migration():
-    from pwmigpy.pwmig.kirchhoff import FresnelBasis, migrate_ps
+    from pwmigpy.pwmig.kirchhoff import FresnelBasis
     from pwmigpy.pwmig.ps_scattering import layered_ps_geometry, ps_boundary_wavelet
     from pwmigpy.pwmig.sensitivity import ps_log_vs_sensitivity
 
@@ -180,8 +181,6 @@ def test_signed_plane_response_and_joint_migration():
 
 
 def test_sector_stack_uses_local_projected_support():
-    from pwmigpy.pwmig.kirchhoff import stack_ps_sectors
-
     def basis(tile):
         projected = tile.copy()
         projected[:2] = tile[:2].mean(axis=0)
@@ -198,3 +197,56 @@ def test_sector_stack_uses_local_projected_support():
     np.testing.assert_array_equal(result["image"].ravel(), [2.5, 2.5, 2.5, 0])
     np.testing.assert_array_equal(result["weight"].ravel(), [3, 3, 2, 0])
     np.testing.assert_array_equal(result["sector_count"].ravel(), [2, 2, 1, 0])
+
+
+def test_migrate_ps_quadrature_matches_padded_analytic_trace():
+    lags = np.array([[0.5, 3.0], [1.0, 2.5], [0, 1]]).reshape(3, 1, 1, 2)
+    op = PsKirchhoff(lags, np.ones_like(lags), [1, -2, 3], 1, 0, 5)
+    data = np.array([[1, 2, -4, 0, 5], [2, -2, 0, 1, -3], [np.nan] * 5])
+    precision = [0.5, 2, 0]
+    batches = [(op, data, precision)] * 2
+
+    def basis(tile):
+        return 2 * tile
+
+    baseline = migrate_ps(batches, basis=basis)
+    result = migrate_ps(batches, basis=basis, quadrature=True)
+    for key, value in baseline.items():
+        np.testing.assert_array_equal(result[key], value)
+    reference = hilbert(data[:2], N=2 * op.npts).imag[:, : op.npts]
+    expected = op.migrate(np.vstack((reference, data[2])), precision)[0]
+    np.testing.assert_allclose(result["quadrature"], 2 * expected)
+
+
+def test_sector_stack_quadrature_support_coherence_and_polarity():
+    keys = ("gradient", "quadrature", "illumination")
+    rows = [
+        [[3, 0, 0, 1], [-4, 3, 0, 2], [4, 9, 1, 0]],
+        [[-3, 0, 0, 1], [4, 0, 0, 2], [1, 0, 0, 0]],
+    ]
+    sectors = [dict(zip(keys, row)) for row in np.array(rows).reshape(2, 3, 4, 1, 1)]
+
+    def stack(sectors):
+        return stack_ps_sectors(iter(sectors), lambda tile: tile)
+
+    result = stack(sectors)
+    plain = [
+        {k: v for k, v in sector.items() if k != "quadrature"} for sector in sectors
+    ]
+    for key, value in stack(plain).items():
+        np.testing.assert_array_equal(result[key], value)
+    expected = {
+        "score": [-1.5 / np.sqrt(2), 0, 0, 0],
+        "phase_coherence": [1 / 3, 1, 0, 0],
+        "phase_weighted": [-0.5 / np.sqrt(2), 0, 0, 0],
+        "effective_sectors": [9 / 5, 1, 1, 0],
+    }
+    for key, values in expected.items():
+        np.testing.assert_allclose(result[key].ravel(), values)
+    for invalid in (
+        {},
+        {"quadrature": np.full((4, 1, 1), np.nan)},
+        {"quadrature": [0]},
+    ):
+        with pytest.raises(ValueError, match="quadrature"):
+            stack([sectors[0], dict(plain[1], **invalid)])
