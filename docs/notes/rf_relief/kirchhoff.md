@@ -376,6 +376,8 @@ the interpretation. No automatic change to existing workflows is made.
 
 ![Effects of the sector stack with 3-D timing across all eight USArray regions](comparison/regional-3d.png)
 
+[Separate the regional plane response from the signed residual](plane-resolution.md) using the same receiver aperture and incident sectors.
+
 ## Directional phase weighting
 
 Use the linear image for amplitude measurements. A second signed volume

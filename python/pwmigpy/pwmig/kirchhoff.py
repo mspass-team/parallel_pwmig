@@ -13,12 +13,13 @@ Supply data multiplied by the same square-root weights.
 """
 
 from contextlib import ExitStack
+from copy import copy
 from dataclasses import dataclass
 from operator import add, index
 
 import numpy as np
 from scipy.fft import dctn, idctn
-from scipy.signal import hilbert
+from scipy.signal import fftconvolve, hilbert
 from scipy.sparse.linalg import LinearOperator, cg
 
 _BLOCK_CELLS = 1 << 18
@@ -175,6 +176,21 @@ class PsKirchhoff:
             )
             for i, start in enumerate(self.t0)
         )
+
+    def with_wavelet(self, wavelet):
+        """Use new pulses on the same ray geometry and trace clocks.
+
+        The sample count of each observation's wavelet must stay the same
+        because that count determines the operator's supported rays.
+        """
+        pulses = _wavelets(wavelet, self.n_observations)
+        if any(len(a) != len(b) for a, b in zip(pulses, self._wavelets, strict=True)):
+            raise ValueError(
+                "Replacement wavelets must preserve each observation's support"
+            )
+        result = copy(self)
+        result._wavelets = pulses
+        return result
 
     def _ray_blocks(self, lags, gains, start, radius):
         cell_dtype = np.int32 if self.n_voxels <= np.iinfo(np.int32).max else np.intp
@@ -645,6 +661,102 @@ def migrate_ps(
         return finish(total, normal)
 
 
+def _plane_system(batch):
+    operator, data, precision = batch
+    if not isinstance(operator, PsKirchhoff):
+        raise ValueError(
+            "Each batch must contain a PsKirchhoff operator, data, and precision"
+        )
+    data = _real(data, "data")
+    if data.shape != (operator.n_observations, operator.npts):
+        raise ValueError("Expected waveform data with shape (observation, sample)")
+    weights = operator._precision(precision)
+    nz = operator.grid_shape[-1]
+    gram, rhs = np.zeros((nz, nz)), np.zeros(nz)
+    design = np.empty((nz, operator.npts))
+    for i in np.flatnonzero(weights):
+        trace = data[i]
+        if not np.isfinite(trace).all():
+            raise ValueError(
+                "Data must be finite on observations with positive precision"
+            )
+        if not operator._rows[i]:
+            continue
+        design.fill(0.0)
+        for rays in operator._rows[i]:
+            cells = rays.cells
+            if isinstance(cells, slice):
+                cells = np.arange(cells.start, cells.stop)
+            offsets = (cells % nz).astype(np.intp, copy=False) * operator.npts
+            for samples, values in ((rays.lower, rays.left), (rays.upper, rays.right)):
+                design.ravel()[:] += np.bincount(
+                    offsets + samples, weights=values, minlength=design.size
+                )
+        # Convolve all depth responses along time only. Unsupported rays
+        # were already removed when the operator was built.
+        response = fftconvolve(
+            design, operator._wavelets[i][None, :], mode="same", axes=1
+        )
+        gram += weights[i] * (response @ response.T)
+        rhs += weights[i] * (response @ trace)
+    return operator.grid_shape, gram, rhs
+
+
+def _sum_plane_systems(first, second):
+    shape, gram, rhs = first
+    if shape != second[0]:
+        raise ValueError("All Kirchhoff batches must refer to the same tile")
+    return shape, gram + second[1], rhs + second[2]
+
+
+def fit_ps_plane(batches, *, rcond=0.01, client=None):
+    """Fit one horizontally constant signed amplitude per depth.
+
+    Batches contain `(PsKirchhoff, data, precision)` on one common 3-D tile.
+    The fit uses each observation's modeling wavelet and ignores zero
+    precision observations. Return the depth `profile` and retained `rank`.
+    Retain singular values above `rcond` times the largest, subject to the
+    precision of the Gram eigenvalues.
+
+    A synchronous Dask client accepts concrete batches or batch futures.
+    Only the additive depth Gram matrices and right-hand sides are reduced.
+    """
+    rcond = float(rcond)
+    if not np.isfinite(rcond) or rcond < 0:
+        raise ValueError("rcond must be finite and nonnegative")
+
+    if client is None:
+        total = None
+        for batch in batches:
+            system = _plane_system(batch)
+            total = system if total is None else _sum_plane_systems(total, system)
+        if total is None:
+            raise ValueError("At least one Kirchhoff batch is required")
+    else:
+        with ExitStack() as owned:
+            futures = []
+            for batch in batches:
+                future = client.submit(_plane_system, batch, pure=False)
+                owned.callback(future.release)
+                futures.append(future)
+            if not futures:
+                raise ValueError("At least one Kirchhoff batch is required")
+            total = _dask_tile_sum(client, futures, _sum_plane_systems, owned)
+
+    _, gram, rhs = total
+    if not np.isfinite(gram).all() or not np.isfinite(rhs).all():
+        raise ValueError("The joint plane system must be finite")
+    eigenvalues, vectors = np.linalg.eigh(gram)
+    eps = np.finfo(float).eps
+    cutoff = max(min(rcond, 1.0) ** 2, eps * len(rhs))
+    keep = eigenvalues > cutoff * max(eigenvalues[-1], 0.0)
+    retained = vectors[:, keep]
+    profile = retained @ ((retained.T @ rhs) / eigenvalues[keep])
+    if not np.isfinite(profile).all():
+        raise ValueError("The joint plane profile must be finite")
+    return {"profile": profile, "rank": int(keep.sum())}
+
+
 def _weighted_unit_phasor(real, imag, weight):
     # Scaling first keeps the norm finite even for values near the float limits.
     real, imag = np.asarray(real, dtype=float), np.asarray(imag, dtype=float)
@@ -780,3 +892,45 @@ def stack_ps_sectors(sectors, basis):
             effective_sectors=effective**2,
         )
     return result
+
+
+def separate_ps_plane(observed, predicted):
+    """Separate paired sector images before clipping or map interpolation.
+
+    Pass two outputs of stack_ps_sectors with the same rays, basis, sectors,
+    wavelet and precisions. The second migrates the fitted horizontal model
+    through the finite aperture. The returned "scattered" image is the
+    signed residual. "balanced" restores just the laterally constant part
+    of the prediction, in the least-squares metric of the stack numerator.
+    Neither output changes the input images or selects a boundary depth.
+    """
+    weight = _real(observed["weight"], "weight")
+    data = _real(observed["image"], "image")
+    plane = _real(predicted["image"], "predicted image")
+    if (
+        data.ndim != 3
+        or not all(data.shape)
+        or weight.shape != data.shape
+        or plane.shape != data.shape
+        or not np.array_equal(weight, predicted["weight"])
+        or not np.array_equal(observed["sector_count"], predicted["sector_count"])
+        or not np.isfinite(data).all()
+        or not np.isfinite(plane).all()
+        or not np.isfinite(weight).all()
+        or np.any(weight < 0)
+    ):
+        raise ValueError(
+            "Expected paired finite sector images with identical support and weights"
+        )
+    scale = weight.max(axis=(0, 1))
+    relative = np.divide(weight, scale, where=scale > 0, out=np.zeros(data.shape))
+    power = relative**2
+    total = power.sum(axis=(0, 1))
+    power = np.divide(power, total, where=total > 0, out=power)
+    regional = (power * plane).sum(axis=(0, 1))
+    scattered = np.where(weight > 0, data - plane, 0.0)
+    return {
+        "scattered": scattered,
+        "regional": regional,
+        "balanced": np.where(weight > 0, scattered + regional, 0.0),
+    }

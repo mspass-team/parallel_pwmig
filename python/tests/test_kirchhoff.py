@@ -8,7 +8,12 @@ from dask import compute, delayed
 from mspasspy.ccore.seismic import Seismogram, SeismogramEnsemble, TimeReferenceType
 from scipy.signal import hilbert
 
-from pwmigpy.pwmig.kirchhoff import PsKirchhoff, migrate_ps, stack_ps_sectors
+from pwmigpy.pwmig.kirchhoff import (
+    PsKirchhoff,
+    fit_ps_plane,
+    migrate_ps,
+    stack_ps_sectors,
+)
 
 
 def _dense(coordinates, gain, wavelets, npts):
@@ -250,3 +255,36 @@ def test_sector_stack_quadrature_support_coherence_and_polarity():
     ):
         with pytest.raises(ValueError, match="quadrature"):
             stack([sectors[0], dict(plain[1], **invalid)])
+
+
+def test_fit_ps_plane_matches_dense_svd_with_replaced_wavelets():
+    lag = np.array([[1, 6.5, 3], [2.5, 7, 4], [4, 2, 6], [2, 3, 7]], dtype=float)
+    lag = lag.reshape(2, 2, 1, 3)
+    gain = np.broadcast_to([2, -1, 1e-4], lag.shape)
+    initial = PsKirchhoff(lag, gain, [[1, 0, 0], [0, 1, 0, 0, 0]], 1, 0, 10)
+    op = initial.with_wavelet([[2, -1, 1], [1, 0, -2, 1, 0]])
+    assert op._rows is initial._rows
+    with pytest.raises(ValueError, match="support"):
+        initial.with_wavelet([1, 2, 3])
+    horizontal = np.broadcast_to(np.eye(3)[:, None, None, :], (3, *op.grid_shape))
+    design = np.stack([op.forward(model)[0] for model in horizontal], axis=1)
+    trace = np.sin(np.arange(10))
+    data = np.vstack((trace, np.full_like(trace, np.nan)))
+    expected, _, rank, _ = np.linalg.lstsq(2 * design, 2 * trace, rcond=0.01)
+    result = fit_ps_plane([(op, data, [1, 0]), (op, data, [3, 0])])
+    np.testing.assert_allclose(result["profile"], expected, atol=1e-12)
+    assert result["rank"] == rank == 2
+
+
+def test_finite_aperture_plane_leakage_preserves_the_signed_residual():
+    from pwmigpy.pwmig.kirchhoff import separate_ps_plane
+
+    weight = np.array([1.0, 2.0, 0.0])[:, None, None]
+    stack = dict(weight=weight, sector_count=(weight > 0))
+    plane = dict(stack, image=weight**2)
+    data = dict(stack, image=plane["image"] - weight)
+    result = separate_ps_plane(data, plane)
+    np.testing.assert_allclose(result["scattered"], -weight)
+    np.testing.assert_allclose(result["balanced"].ravel(), [2.4, 1.4, 0])
+    with pytest.raises(ValueError, match="paired"):
+        separate_ps_plane(data, dict(plane, weight=weight * 2))

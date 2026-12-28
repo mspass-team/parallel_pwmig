@@ -61,6 +61,8 @@ does not measure robustness to field noise.
 [East–west sections](comparison/flat-east-west.png) ·
 [North–south sections](comparison/flat-north-south.png)
 
+[Separate the regional plane response from the signed residual](plane-resolution.md) using the same receiver aperture and incident sectors.
+
 [Compare the operators on measured USArray data with disjoint incidence directions](kirchhoff.md#usarray-direction-check).
 
 ## Measured images on the original footprint
