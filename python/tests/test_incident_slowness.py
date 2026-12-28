@@ -526,7 +526,7 @@ def test_traced_component_preserves_vertical_migration_and_masks_node():
         migrate_component_traced,
     )
     from pwmigpy.pwmig.pwmig import _native_migrate_component
-    from pwmigpy.pwmig.raytrace import pack_traced_geometry
+    from pwmigpy.pwmig.raytrace import ShearModes, pack_traced_geometry
     from pwmigpy.pwmig.sensitivity import RayKernel
 
     shape = (5, 5)
@@ -565,9 +565,10 @@ def test_traced_component_preserves_vertical_migration_and_masks_node():
     lag = depth * (1. / 4.5 - 1. / 8.)
     support = np.ones_like(lag, dtype=bool)
 
-    def traced_field():
+    def traced_field(modes=None):
         return pack_traced_geometry(
-            rays, xyz, lag, up / 8., up / 4.5, np.ones_like(lag), support
+            rays, xyz, lag, up / 8., up / 4.5, np.ones_like(lag), support,
+            shear_modes=modes,
         )
 
     reference = migrate_component(ensemble, *args)
@@ -578,6 +579,32 @@ def test_traced_component_preserves_vertical_migration_and_masks_node():
     amplitude = np.linalg.norm(data[2, 2, :, :3], axis=-1)
     peak = int(np.argmax(amplitude))
     assert amplitude[peak] > 0.
+
+    # An east pulse splits equally onto two shear axes at 45 degrees.
+    # Compare signed output, including the off-axis cancellation, at the
+    # same physical node as the unsplit reference.
+    axes = np.array([[1., 1., 0.], [1., -1., 0.]]) / np.sqrt(2.)
+    distance = depth[2, 2, rays.n3 - 1 - peak] - depth[2, 2, 0]
+    offsets = np.array([-1.5, 1.5])
+    speeds = np.broadcast_to(1. / (1. / 4.5 + offsets / distance), (*lag.shape, 2))
+    split = SeismogramEnsemble(ensemble)
+    pulses = np.exp(-0.5 * ((lag_clock - 45. - offsets[:, None]) / 1.6) ** 2)
+    split.member[0].data = dmatrix(axes.T @ (axes[:, :1] * pulses))
+    modes = ShearModes(speeds, axes)
+
+    def at_peak(records, field, pulse):
+        result = _native_migrate_component(
+            records, *args, ray_kernel=pulse, traced_geometry=field
+        )
+        return extract_data_array(result)[2, 2, peak, :3].copy()
+
+    for pulse in (None, RayKernel([-.25, -1., .25], beam.dt)):
+        target = at_peak(ensemble, traced_field(), pulse)
+        raw = at_peak(split, traced_field(), pulse)
+        assert np.linalg.norm(raw) < 0.75 * np.linalg.norm(target)
+        np.testing.assert_allclose(
+            at_peak(split, traced_field(modes), pulse), target, rtol=1e-9, atol=1e-10
+        )
 
     support[2, 2, rays.n3 - 1 - peak] = False
     masked = migrate_component_traced(ensemble, *args, traced_field())

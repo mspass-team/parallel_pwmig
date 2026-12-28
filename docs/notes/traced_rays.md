@@ -53,6 +53,55 @@ kernels stored on the beams. For example, pass
 Unsupported nodes carry zero illumination. Compare results over
 common supported locations when models differ in coverage.
 
+## Split shear modes on a common S ray
+
+For weak anisotropy with known shear polarizations, supply two modal
+speeds along each outgoing ray and the corresponding receiver axes.
+The axes are fixed in a parallel-transported basis along each ray.
+Use the same ENU convention as the input beam. For an oblique ray
+supply the full three-component transverse axes, including vertical motion.
+
+```python
+from pwmigpy.pwmig.raytrace import ShearModes, pack_traced_geometry
+
+# speeds: (n1, n2, ndepth, 2) in km/s, fast then slow
+# axes: (n1, n2, 2, 3), orthonormal receiver polarization vectors
+fields[gridid] = pack_traced_geometry(
+    receiver_grid, xyz, lag, p_up, s_up, solid_angle, support,
+    shear_modes=ShearModes(speeds, axes),
+)
+```
+
+Pass the fields to the same receiver-timed event migration shown above.
+Keep the reference S speed in the original lag and outgoing slowness.
+For each mode m, the additional sample delay in seconds is
+
+```text
+delta_m(x) = integral_receiver_to_x (1/v_m - |s_up|) ds
+```
+
+Integration uses the trapezoid rule along Cartesian ray segments, starting
+at the receiver. Even a masked intermediate node needs physical coordinates
+and speeds. At every trial lag t, including each nonzero signed kernel tap,
+the native migration loop samples
+
+```text
+F F^T d(t + delta_fast) + S S^T d(t + delta_slow)
+    + (I - F F^T - S S^T) d(t)
+```
+
+Here F and S are the fast and slow receiver axes. The third projection
+retains the reference clock. All three lags must have data support.
+Polarization transport and deposition follow this projection. Omitting
+the modes preserves the original nine-channel geometry and sampling.
+
+This approximation holds the P solution, S trajectory, geometrical
+spreading and solid angle fixed. It does not model separate group paths,
+mode coupling or rotating anisotropic layers. A single pair of axes can
+be inadequate for layered splitting, as discussed by
+[Silver and Savage (1994)](https://doi.org/10.1111/j.1365-246X.1994.tb04027.x).
+Use velocities and polarizations constrained independently of the image.
+
 ## Geometry checks
 
 The radial constant-speed control reproduces the ordinary migration

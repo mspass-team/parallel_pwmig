@@ -218,13 +218,52 @@ def angular_weight(incident_slowness, receiver_slowness):
     return abs(np.einsum("rki,rki->rk", normal[:, 0], np.cross(delta_e, delta_n)))
 
 
-def pack_traced_geometry(frame, xyz, lag, incident, outgoing, solid_angle, support):
+@dataclass(frozen=True)
+class ShearModes:
+    """Two shear modes on a common traced path with fixed transported axes.
+
+    speeds_km_s has shape (..., ndepth, 2), fast first. axes_enu has
+    shape (..., 2, 3) or (2, 3) and contains the corresponding orthonormal
+    receiver polarizations in beam east, north, up coordinates.
+    """
+
+    speeds_km_s: np.ndarray
+    axes_enu: np.ndarray
+
+    def _channels(self, xyz, outgoing):
+        shape = xyz.shape[:-1]
+        speed = np.asarray(self.speeds_km_s, dtype=float)
+        axes = np.broadcast_to(np.asarray(self.axes_enu, dtype=float), (*shape[:-1], 2, 3))
+        if speed.shape != (*shape, 2) or not np.isfinite(speed).all() or (speed <= 0).any():
+            raise ValueError("Supply two positive finite S speeds at each ray node")
+        if (speed[..., 0] < speed[..., 1]).any():
+            raise ValueError("Expected fast then slow shear speed")
+        if not np.allclose(axes @ axes.swapaxes(-1, -2), np.eye(2), atol=1e-8, rtol=0):
+            raise ValueError("Receiver shear axes must be orthonormal")
+        # The reference S time is already in the direct-P-referenced lag.
+        residual = 1.0 / speed - np.linalg.norm(outgoing, axis=-1, keepdims=True)
+        ds = np.linalg.norm(np.diff(xyz, axis=-2), axis=-1, keepdims=True)
+        dt = 0.5 * ds * (residual[..., 1:, :] + residual[..., :-1, :])
+        delays = np.zeros_like(speed)
+        np.cumsum(dt, axis=-2, out=delays[..., 1:, :])
+        if not np.isfinite(delays).all():
+            raise ValueError("Nonfinite integrated S delay")
+        polarizations = np.broadcast_to(axes.reshape(*shape[:-1], 1, 6), (*shape, 6))
+        return delays, polarizations
+
+
+def pack_traced_geometry(
+    frame, xyz, lag, incident, outgoing, solid_angle, support, *, shear_modes=None
+):
     """Build the native metadata field for migrate_component_traced.
 
     All inputs use surface-to-depth order. xyz, incident and outgoing use
     the given frame's Cartesian axes. Both slowness vectors point in the
     upgoing propagation direction. Lags use the receiver's direct-P clock,
     positions are kilometres and slowness is seconds per kilometre.
+    Optional ShearModes integrates modal slowness differences along the
+    common S ray. Supply physical path samples even through masked intervals
+    because their lengths and speeds affect all deeper arrivals.
     Unsupported nodes need finite geometry and nonzero placeholder
     slownesses to preserve the structured ray path between supported nodes.
     """
@@ -251,7 +290,8 @@ def pack_traced_geometry(frame, xyz, lag, incident, outgoing, solid_angle, suppo
         np.any(np.linalg.norm(x, axis=-1) == 0.0) for x in (incident, outgoing)
     ):
         raise ValueError("Expected nonnegative angular weights and nonzero slownesses")
-    output = GCLvectorfield3d(frame, 9)
+    extra = () if shear_modes is None else shear_modes._channels(xyz, outgoing)
+    output = GCLvectorfield3d(frame, 17 if extra else 9)
     for i, j, k in np.ndindex(shape):
         point = Cartesian_point()
         point.x1, point.x2, point.x3 = map(float, xyz[i, j, k])
@@ -264,6 +304,7 @@ def pack_traced_geometry(frame, xyz, lag, incident, outgoing, solid_angle, suppo
             outgoing,
             solid_angle[..., None],
             support[..., None],
+            *extra,
         ),
         axis=-1,
     )

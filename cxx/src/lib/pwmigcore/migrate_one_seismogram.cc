@@ -383,6 +383,7 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
   }
   dmatrix gradTs(3,n3), gradTp(3,n3), nup(3,n3);
   vector<double> zP(n3);
+  const bool split_shear = traced && traced->nv==17;
   if(traced)
   {
     const auto station=parent.get_coordinates(i,j);
@@ -405,6 +406,19 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
          !(v[8]==0.0 || v[8]==1.0))
         throw MsPASSError("migrate_component_traced: invalid path sample",
                           ErrorSeverity::Invalid);
+      if (split_shear && v[8]==1.0)
+      {
+        const Direction fast{v[11],v[12],v[13]};
+        const Direction slow{v[14],v[15],v[16]};
+        constexpr double axis_tolerance=1.e-7;
+        if (!std::all_of(v+9,v+17,[](double x){return std::isfinite(x);}) ||
+            v[9]>v[10] ||
+            std::abs(dot(fast,fast)-1.0)>axis_tolerance ||
+            std::abs(dot(slow,slow)-1.0)>axis_tolerance ||
+            std::abs(dot(fast,slow))>axis_tolerance)
+          throw MsPASSError("migrate_component_traced: invalid split shear shifts or axes",
+                            ErrorSeverity::Invalid);
+      }
       SPtime[k]=v[8]==1.0 ? v[0] : std::numeric_limits<double>::quiet_NaN();
       for(int l=0;l<3;++l)
       {
@@ -624,6 +638,36 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
     }
     return true;
   };
+  const auto sample_node = [&](int depth_index, double lag, double* out)
+  {
+    if (!sample(lag,out))
+      return false;
+    if (!split_shear)
+      return true;
+    const double* v=traced->val[i][j][n3-1-depth_index];
+    if (v[9]==0.0 && v[10]==0.0)
+      return true;
+
+    Direction fast_sample, slow_sample;
+    if (!sample(lag+v[9],fast_sample.data()) ||
+        !sample(lag+v[10],slow_sample.data()))
+      return false;
+
+    // Shift each projected shear component, retaining the unshifted
+    // component perpendicular to both receiver ENU axes.
+    const Direction fast{v[11],v[12],v[13]};
+    const Direction slow{v[14],v[15],v[16]};
+    for (int component=0; component<3; ++component)
+    {
+      fast_sample[component]-=out[component];
+      slow_sample[component]-=out[component];
+    }
+    const double fast_delta=dot(fast,fast_sample);
+    const double slow_delta=dot(slow,slow_sample);
+    for (int component=0; component<3; ++component)
+      out[component]+=fast[component]*fast_delta+slow[component]*slow_delta;
+    return true;
+  };
   std::vector<bool> supported(n3, false);
   std::vector<double> kernel_energy(apply_kernel ? n3 : 0);
   for (k=0; k<n3; ++k)
@@ -631,7 +675,7 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
     auto* out = result.migrated_data.get_address(0,k);
     if (!apply_kernel)
     {
-      supported[k]=sample(SPtime[k],out);
+      supported[k]=sample_node(k,SPtime[k],out);
       if (!supported[k])
         std::fill_n(out,3,0.0);
       continue;
@@ -664,7 +708,7 @@ static PWMIGmigrated_seismogram migrate_ray(Seismogram& pwdata,
         continue;
       const double lag=center+(static_cast<double>(tap)-kernel.nt/2)*dt;
       double value[3];
-      if (!sample(lag,value))
+      if (!sample_node(k,lag,value))
       {
         recorded=false;
         break;

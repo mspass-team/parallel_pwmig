@@ -91,7 +91,8 @@ PWMIGfielddata migrate_component_impl(ThreeComponentEnsemble& d,
   std::unique_ptr<GCLscalarfield3d> raygrid;
   if(traced)
   {
-    if(traced->nv!=9 || !traced->val || traced->n1!=parent.n1 ||
+    if((traced->nv!=9 && traced->nv!=17) || !traced->val ||
+       traced->n1!=parent.n1 ||
        traced->n2!=parent.n2 || traced->n3<2 || !(parent==*traced))
       throw MsPASSError("migrate_component_traced: invalid traced receiver grid",
                         ErrorSeverity::Invalid);
