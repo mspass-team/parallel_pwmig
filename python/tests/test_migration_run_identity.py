@@ -133,3 +133,36 @@ def test_gridstacker_rejects_incompatible_fields_before_stacking(monkeypatch):
     assert not saves
     stack([legacy, GCLvectorfield3d(legacy)])
     assert saves == [True]
+
+
+def test_gridstacker_pools_local_beam_weights_and_saves_mask(monkeypatch):
+    grid = GCLgrid3d(2, 2, 2, "grid", 0.2, 0.5, 6370.0, 0.0, 1.0, 1.0, 1.0, 0, 0)
+    fields = []
+    for amplitude, weight in [(1.0, 1.0), (-3.0, 0.01)]:
+        data = np.zeros((2, 2, 2, 6))
+        data[..., 3] = 0.2
+        data[..., 5] = weight
+        data[0, 0, 0, :3] = np.array([1, -1, 2]) * amplitude * weight
+        data[1, 0, 0, 3] = 0.05
+        data[1, 0, 1, 2] = np.nan
+        fields.append(load_numpy_data(GCLvectorfield3d(grid, 6), data))
+    saved = {}
+    monkeypatch.setattr(gridstacker, "GCLdbread", lambda _, doc: fields[doc["i"]])
+
+    def save(_, field, **kwargs):
+        saved[field.name] = gridstacker.extract_data_array(field).copy()
+
+    monkeypatch.setattr(gridstacker, "GCLdbsave", save)
+    control = SimpleNamespace(
+        solid_angle_cutoff=0.1, clip_level=5, save_weight_data=True, dir="."
+    )
+    gridstacker.gridstacker(
+        iter([{"i": 0}, {"i": 1}]), None, control, methods=["average", "illumination"]
+    )
+    np.testing.assert_allclose(saved["stack_average"][0, 0, 0], [-1, 1, -2])
+    np.testing.assert_allclose(
+        saved["stack_illumination"][0, 0, 0], np.array([1, -1, 2]) * 0.97 / 1.01
+    )
+    np.testing.assert_allclose(saved["stack_sumwt_illumination"][0], 1.01)
+    np.testing.assert_array_equal(saved["stack_sumwt_illumination"][1, 0], [-1, -1])
+    np.testing.assert_array_equal(saved["stack_illumination"][1, 0], 0)

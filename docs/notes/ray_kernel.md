@@ -41,6 +41,35 @@ on the interpolated time grid. It ignores cross terms between different
 scatterers. Preserve the physical normalization of a response when
 comparing events.
 
+Compare equal event weights with the pooled integral on the same
+co-registered fields. Disable clipping for a linear numerator.
+
+```python
+from pwmigpy.pwmig.gridstacker import gridstacker, gridstacker_control
+
+control = gridstacker_control("gridstacker.pf")
+control.clip_level = float("inf")
+control.save_weight_data = True
+gridstacker(docs, db, control, methods=["average", "illumination"],
+            output_base_name="ps")
+```
+
+For each accepted event let `N` denote its signed three-component numerator
+and `D` its channel 3 weight, or channel 5 for matched grids. The same
+channel 3 cutoff applies to both methods. With finite clipping, replace
+`N/D` by its clipped value before stacking. Clipping is skipped when the mean
+of the three component median absolute deviations is zero.
+
+| Saved field | Amplitude without clipping | Saved weight |
+| --- | --- | --- |
+| `ps_average` | mean of `N/D` | Number of contributing events |
+| `ps_illumination` | `sum(N)/sum(D)` | Sum of local integration weights |
+
+The corresponding `ps_sumwt_*` grids use -1 for unsupported cells.
+Pooling gives stronger influence to directions with greater integrated
+illumination. It does not correct uneven azimuthal sampling or estimate
+noise covariance. Compare independent directions before interpreting relief.
+
 Zero response energy, a missing sample at any nonzero tap, and depths
 outside the knot interval give zero contribution to all five channels.
 A measured zero amplitude still carries illumination. Both delay and
