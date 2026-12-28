@@ -1,5 +1,35 @@
 # Direct PWMIG images of d410 and d660
 
+## What changes from the original beam migration?
+
+The first column retains the original bottom clock and incident-only
+ray grid. The second uses receiver timing, residual S rays, corrected
+polarization and matched beam normalization on traced planar paths.
+The third adds aperture power weighting. Each column has its own printed
+amplitude scale, fixed across solvers and depths.
+
+![Beam migration at nominal depths](comparison/beams-rough-plan.png)
+
+![Signed east–west sections and profiles](comparison/beams-rough-east-west.png)
+
+To separate the polarity correction from peak picking, take the largest
+**absolute** amplitude within ±40 km, retain its native sample depth
+and compute RMS against the undulating model. Do not flip signs.
+This diagnostic can still select a side lobe. Known-surface sign counts
+are a separate test in the [signed measurements](comparison/measurements.csv).
+
+| Solver | Depth | Original RMS (km) | Matched RMS (km) | Power PSF RMS (km) |
+| --- | --- | ---: | ---: | ---: |
+| DGRtm | 410 | 6.91 | 2.64 | 1.99 |
+| SPECFEM3D | 410 | 6.37 | 2.87 | 2.09 |
+| DGRtm | 660 | 11.01 | 3.98 | 2.68 |
+| SPECFEM3D | 660 | 10.92 | 4.38 | 3.07 |
+
+The archived clean model uses 139 / 143 common columns. It establishes
+a timing and polarity improvement for this geometry. It does not establish
+a universal PSF setting. See [the measured same-beam ablation](../usarray_migration/README.md)
+and [the independent noise and smoothing controls](../traced_rays.md).
+
 ## Original master and seven migration operators
 
 The [original master at b4f2ca3](https://github.com/mspass-team/parallel_pwmig/tree/b4f2ca3b8d4e51276f629a35a062c6642d900f37)
