@@ -97,6 +97,7 @@ mspass::seismic::LoggingEnsemble<mspass::seismic::Seismogram> pwstack_ensemble
          const double aperture_taper_length,
           const double centroid_cutoff,
             const bool save_history,
-             const std::string algid);
+             const std::string algid,
+              bool export_residual_psf_aperture=false);
 } // end namespace pwmig::pwmigcore
 #endif

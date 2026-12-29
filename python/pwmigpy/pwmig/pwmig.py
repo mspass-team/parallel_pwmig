@@ -5,6 +5,10 @@ import pickle
 import fcntl
 import os
 import copy
+from collections.abc import Mapping
+from contextlib import closing
+from itertools import islice
+from uuid import uuid4
 import psutil
 
 
@@ -15,14 +19,20 @@ from mspasspy.util.seismic import print_metadata
 from obspy.taup import TauPyModel
 from obspy.geodetics import gps2dist_azimuth, kilometers2degrees
 
-from pwmigpy.ccore.gclgrid import GCLvectorfield3d, GCLscalarfield3d
+from pwmigpy.ccore.gclgrid import (
+    GCLvectorfield3d, GCLscalarfield3d, extract_data_array, load_numpy_data,
+)
 from pwmigpy.ccore.seispp import RayPathSphere
 from pwmigpy.ccore.pwmigcore import (
     SlownessVectorMatrix,
     ComputeIncidentWaveRaygrid,
+    ReceiverTimedPGrid,
     migrate_component,
 )
 from pwmigpy.db.database import vmod1d_dbread_by_name, GCLdbread_by_name
+from pwmigpy.pwmig._diagnostics import _validate_migration_component
+from pwmigpy.pwmig._stack_mode import copy_weighting_controls, weighting_mode
+from pwmigpy.pwmig.sensitivity import _apply_ray_kernel
 from pwmigpy.utility.earthmodels import Velocity3DToSlowness
 
 
@@ -112,8 +122,8 @@ class worker_memory_estimator:
         Vs1d = vmod1d_dbread_by_name(db, Smodel1d_name)
         ray = RayPathSphere(Vs1d, u_nominal, zmax, tmax, dt, "t")
         n3 = ray.npts
-        # these grids use a 5 component vector.  DAta + domega and grt weight
-        nv = 5
+        matched = weighting_mode(pf) != "solid_angle"
+        nv = 6 if matched else 5
         npts_grid = n1 * n2 * n3 * nv
         coords_size = 3 * n1 * n2 * n3
         # return size in bytes
@@ -304,6 +314,7 @@ def _build_control_metadata(control):
 
     """
     result = Metadata()
+    copy_weighting_controls(control, result)
     if control.is_defined("use_3d_velocity_model"):
         use_3d_vmodel = control.get_bool("use_3d_velocity_model")
     else:
@@ -431,7 +442,7 @@ def BuildSlownessGrid(
                 distance_in_degree=dist,
                 phase_list=phase,
             )
-            if arrivals[0] == 0:
+            if not arrivals or arrivals[0] == 0:
                 message = "BuildSlownessGrid (Fatal):   travel time calculator failed to return a valid model arrival object\n"
                 message += "Grid position {},{} is at epicentral distance={} from source at {},{}\n".format(
                     i, j, dist, source_lat, source_lon
@@ -460,6 +471,37 @@ def BuildSlownessGrid(
             u = SlownessVector(ux, uy, 0.0)
             svm.set_slowness(u, i, j)
     return svm
+
+
+def receiver_timed_p_grid(incident, source_lat, source_lon, source_depth, model="iasp91"):
+    """Anchor every padded P ray to its direct P or Pdiff arrival in seconds.
+
+    Source coordinates are degrees and depth is in km. Use the same TauP
+    model and phase list to build the incident slowness grid. No PP or PKP
+    fallback is permissible for a continuous direct-P boundary.
+    """
+    taup = TauPyModel(model=model)
+    top = incident.n3 - 1
+    times = []
+    for i in range(incident.n1):
+        row = []
+        for j in range(incident.n2):
+            distance_m = gps2dist_azimuth(
+                source_lat,
+                source_lon,
+                math.degrees(incident.lat(i, j, top)),
+                math.degrees(incident.lon(i, j, top)),
+            )[0]
+            arrivals = taup.get_travel_times(
+                source_depth_in_km=source_depth,
+                distance_in_degree=kilometers2degrees(distance_m / 1000.0),
+                phase_list=["P", "Pdiff"],
+            )
+            if not arrivals or not math.isfinite(arrivals[0].time):
+                raise ValueError(f"No direct P or Pdiff arrival at padded node ({i}, {j})")
+            row.append(arrivals[0].time)
+        times.append(row)
+    return ReceiverTimedPGrid(incident, times)
 
 
 def query_by_id(gridid, db, source_id, collection="wf_Seismogram"):
@@ -497,6 +539,23 @@ def _set_incident_slowness_metadata(d, svm):
     return d
 
 
+def _native_migrate_component(
+    ensemble, parent, tp, slowness, us, vp, vs, control,
+    ray_kernel=None, traced_geometry=None,
+):
+    ensemble = _apply_ray_kernel(ensemble, ray_kernel)
+    if traced_geometry is None:
+        return migrate_component(
+            ensemble,
+            parent, tp, slowness, us, vp, vs, control,
+        )
+    from pwmigpy.ccore.pwmigcore import migrate_component_traced
+
+    return migrate_component_traced(
+        ensemble, parent, tp, slowness, us, vp, vs, control, traced_geometry,
+    )
+
+
 def _migrate_component_parallel(
     query,
     dbname,
@@ -510,6 +569,9 @@ def _migrate_component_parallel(
     verbose=False,
     file_rootpath=None,
     monitor_memory=False,
+    ray_kernel=None,
+    traced_geometry=None,
+    return_gridid=False,
 ):
     """
     This small function is mostly a wrapper for the C++ function
@@ -571,10 +633,12 @@ def _migrate_component_parallel(
             f"Available worker memory = {vm.available / 1e9:.2f} GB after loading data with query={query}"
         )
     t1 = time.time()
-    pwdgrid = migrate_component(
-        pwensemble, parent, TPfield, VPsvm, Us3d, Vp1d, Vs1d, control
+    pwdgrid = _native_migrate_component(
+        pwensemble, parent, TPfield, VPsvm, Us3d, Vp1d, Vs1d, control,
+        ray_kernel=ray_kernel, traced_geometry=traced_geometry,
     )
     del pwensemble
+    _validate_migration_component(pwdgrid, f"migrate_component {query!r}")
     if verbose:
         t2 = time.time()
         ddist.print(
@@ -597,8 +661,9 @@ def _migrate_component_parallel(
         foff = safe_append(output_filename, pwdgrid)
         del pwdgrid
         return [query, output_filename, foff]
-    else:
-        return pwdgrid
+    if return_gridid:
+        return query["gridid"], pwdgrid
+    return pwdgrid
 
 
 def verify_model_is_perturbations(umod3d, threshold=3.0) -> bool:
@@ -856,6 +921,7 @@ def safe_append(file_path, data) -> int:
         # This will block (wait) until the other process is done.
         fcntl.flock(f, fcntl.LOCK_EX)
         # Fetch the file offset needed in this application for the index
+        f.seek(0, os.SEEK_END)
         foff = f.tell()
         pickle.dump(data, f)
 
@@ -868,7 +934,7 @@ def safe_append(file_path, data) -> int:
 
 
 def sum_scratch_file_content(
-    filename, Ndata, migimage, verbose=False
+    filename, Ndata, migimage, verbose=False, offsets=None
 ) -> GCLvectorfield3d:
     """
     Sum contents of filename assumed to contained pickled raygrid
@@ -885,6 +951,8 @@ def sum_scratch_file_content(
       function will raise an EOFError exception if Ndata is larger than
       the actual content.  It will silently miss data if Ndata is less than
       the actual content.
+    :param offsets: Optional byte offsets selecting the specific components
+      to read. The default reads the first Ndata records sequentially.
     :param migimage:   regular GCLvectorfield3d object used to accumulate the
       component sums.
     :param verbose:  when set True (default is False) some progress messages
@@ -894,15 +962,57 @@ def sum_scratch_file_content(
         ddist.print("Working on data for file=", filename)
         ddist.print("Number of objects to accumulate=", Ndata)
         t0 = time.time()
+    # Dask can reuse the same scattered prototype for multiple file tasks.
+    # Give each file its own accumulator so partial sums do not leak.
+    migimage = GCLvectorfield3d(migimage)
+    migimage.zero()
     with open(filename, "rb") as fh:
         for i in range(Ndata):
+            if offsets is not None:
+                fh.seek(offsets[i])
             raygrid = pickle.load(fh)
+            _validate_migration_component(raygrid, f"{filename}, record {i}")
             migimage += raygrid
             del raygrid
     if verbose:
         ddist.print(
             "Finished processing file=", filename, " Elapsed time=", time.time() - t0
         )
+    return migimage
+
+
+def _completed_components(dask_client, initial_futures, next_future=None):
+    """Yield results and release each task before submitting a replacement."""
+    completed = ddist.as_completed(loop=dask_client.loop)
+    pending = set()
+
+    def track(future):
+        pending.add(future)
+        completed.add(future)
+
+    try:
+        for future in initial_futures:
+            track(future)
+        for future in completed:
+            try:
+                yield future.result()
+            finally:
+                pending.remove(future)
+                future.release()
+            if next_future is not None:
+                replacement = next_future()
+                if replacement is not None:
+                    track(replacement)
+    finally:
+        if pending:
+            dask_client.cancel(list(pending))
+
+
+def _sum_completed_components(dask_client, migimage, futures):
+    """Accumulate completed ray grids onto the configured image nodes."""
+    with closing(_completed_components(dask_client, futures)) as results:
+        for component in results:
+            migimage += component
     return migimage
 
 
@@ -936,34 +1046,32 @@ def sum_components_by_file(
       data.
 
     """
-    filesizes = dict()
-    for tup in index:
-        dfile = tup[1]
-        if dfile in filesizes:
-            filesizes[dfile] += 1
-        else:
-            filesizes[dfile] = 1
-    f_migimage = dask_client.scatter(migimage, broadcast=True)
-    flist = list()
-    for k in filesizes.keys():
-        f = dask_client.submit(
-            sum_scratch_file_content, k, filesizes[k], f_migimage, verbose=verbose
+    file_offsets = {}
+    for _, filename, offset in index:
+        file_offsets.setdefault(filename, []).append(offset)
+    prototype = dask_client.scatter(migimage, broadcast=True, hash=False)
+    try:
+        futures = (
+            dask_client.submit(
+                sum_scratch_file_content,
+                filename,
+                len(offsets),
+                prototype,
+                offsets=sorted(offsets),
+                verbose=verbose,
+            )
+            for filename, offsets in file_offsets.items()
         )
-        flist.append(f)
-    seq = ddist.as_completed(flist)
-    for f in seq:
-        fimage = f.result()
-        migimage += fimage
-        del fimage
-    return migimage
+        return _sum_completed_components(dask_client, migimage, futures)
+    finally:
+        prototype.release()
 
 
 def delete_scratch_files(index) -> int:
     """
     Deletes the set of scratch files defined in index - the return of
     migrate_components_parallel.  Note that excludes the index file
-    but the logic of migrate_event prevents it from being written if
-    this function is to be called.
+    and migrate_event removes an older index when clearing its scratch files.
     """
     # first collect the unique file name using a set container
     fileset = set()
@@ -1043,6 +1151,47 @@ def load_velocity_models(db, pf, load_3d_models=False):
     return [Vp1d, Vs1d, Up3d, Us3d]
 
 
+class _ApertureIntegral:
+    """Stream matched aperture moments without retaining completed ray grids."""
+
+    def __init__(self, field, stencil):
+        import numpy as np
+        from scipy.sparse import csr_matrix
+
+        self.field = field
+        self.stencil = stencil
+        self.shape = (field.n1, field.n2, field.n3, 6)
+        size = math.prod(self.shape[:3])
+        self.data = np.zeros((size, 6))
+        self.normal = csr_matrix((size, size))
+
+    def add(self, gridid, rays):
+        import numpy as np
+        from scipy.sparse import csr_matrix
+
+        if rays.nv != 6:
+            raise ValueError("Aperture projection requires a six-channel matched ray grid")
+        values = extract_data_array(rays).reshape(-1, 6)
+        w = csr_matrix(self.stencil(gridid, rays, self.field), dtype=float)
+        if w.shape != (len(values), len(self.data)):
+            raise ValueError("Aperture stencil must map every ray-grid row to the output grid")
+        if (not np.isfinite(w.data).all() or (w.data < 0).any()
+                or not np.isfinite(values).all() or (values[:, 5] < 0).any()):
+            raise ValueError("Invalid aperture samples or weights")
+        mass = np.asarray(w.sum(axis=1)).ravel()
+        scale = np.divide(values[:, 5], mass, out=np.zeros_like(mass), where=mass > 0)
+        self.data += w.T @ values
+        self.normal += w.T @ w.multiply(scale[:, None])
+
+    def finish(self):
+        import numpy as np
+
+        d = self.data[:, 5:]
+        n = self.data[:, :3]
+        n[:] = self.normal @ np.divide(n, d, out=np.zeros_like(n), where=d > 0)
+        load_numpy_data(self.field, self.data.reshape(self.shape))
+
+
 def migrate_event(
     mspass_client,
     dbname,
@@ -1054,6 +1203,13 @@ def migrate_event(
     verbose=False,
     dryrun=False,
     monitor_memory=False,
+    receiver_timing=False,
+    ray_kernel=None,
+    traced_geometry=None,
+    ps_phase_gradient=False,
+    transport_s_polarization=False,
+    aperture_stencil=None,
+    station_detail=None,
 ):
     """
     Top level map function for pwmig.   pwmig is a "prestack" method
@@ -1069,6 +1225,36 @@ def migrate_event(
     MsPASS collection for source data.   Most data will use telecluster
     unless a nonstandard method is used to assemble the data for processing.
 
+    :param ray_kernel: Optional RayKernel or callable accepting one live beam
+      and returning a RayKernel. The same operator is used in serial and Dask
+      migration. Channel 3 then stores solid angle times response energy.
+      Pass None for the beam's stored kernel or ordinary ray sampling.
+    :param traced_geometry: Optional mapping from each selected gridid to
+      a GCL field packed by :func:`pwmigpy.pwmig.raytrace.pack_traced_geometry`.
+      Requires receiver_timing=True. The field provides total Ps minus P lags
+      and physical deposition points. Explicit and stored ray kernels may
+      shape the response around a traced lag when every delay knot is zero.
+      Each Dask task receives its own field.
+    :param station_detail: Optional keyword dictionary for
+      raytrace.station_residual_image. Use native output node order for
+      footprint rows. Requires a matched in-memory migration. The radial
+      numerator receives the correction scaled by matched exposure.
+    :param aperture_stencil: Optional callable accepting gridid, native ray
+      grid and output image. Return a sparse matrix with one row per native
+      node and one column per output node, both flattened in C order
+      (i, j, k with k changing fastest). The driver projects the signed
+      numerators and matched exposure before stacking. Geometry diagnostics
+      use the stencil transpose. Requires matched weighting and in-memory
+      accumulation in serial or Dask.
+    :param transport_s_polarization: Parallel transport the receiver
+      polarization basis along a traced S path. Requires traced_geometry.
+    :param ps_phase_gradient: Use the differential Ps phase gradient
+      for the GRT magnitude factor with receiver_timing=True. This option
+      leaves ordinary sampling, angular weights and GRT-off output unchanged.
+    :param receiver_timing: If True, anchor incident rays at the padded
+      receiver surface with IASP91 P/Pdiff times instead of applying the
+      bottom plane-wave shift. Requires a 1-D model consistent with IASP91
+      and direct arrivals across the entire grid. Defaults to False.
     :param mspass_client:  as he name implies the instance of
       `mspasspy.client.Client` driving this workflow.   The mspass
       client contains a hook for both the database and dask cluster clients.
@@ -1121,6 +1307,8 @@ def migrate_event(
       as it is a normal, possible way of running this algorithm.  Callers
       must handle this condition as normal usage is to save valid results
       after devoting the substantial effort to compute it.
+    :raises MsPASSError: if a component has invalid native migration diagnostics.
+      Geometrically unilluminated cells are still returned with zero coverage.
 
     Warnings:
     1.  The source data extracted from the database is used to
@@ -1154,6 +1342,18 @@ def migrate_event(
     source_collection = pf.get_string("source_collection")
     accumulate = pf.get_bool("accumulate")
     save_components = pf.get_bool("save_components")
+    if station_detail is not None and (
+        not isinstance(station_detail, Mapping) or save_components or not accumulate
+        or weighting_mode(pf) == "solid_angle"
+    ):
+        raise ValueError("station_detail requires matched in-memory migration and a mapping")
+    if aperture_stencil is not None:
+        if not callable(aperture_stencil):
+            raise TypeError("aperture_stencil must be callable")
+        if save_components or not accumulate:
+            raise ValueError("aperture_stencil requires in-memory accumulation")
+        if weighting_mode(pf) == "solid_angle":
+            raise ValueError("aperture_stencil requires matched weighting")
     parallel = pf.get_bool("parallel")
     clear_scratch_data = pf.get_bool("clear_scratch_data")
     save_component_directory = pf.get_string("save_component_directory")
@@ -1168,6 +1368,8 @@ def migrate_event(
             N_submit_buffer = 2 * num_workers
         else:
             N_submit_buffer = pf.get_long("sliding_window_size")
+        if N_submit_buffer < 1:
+            raise ValueError("sliding_window_size requires at least one task")
         if verbose:
             print("Size of sliding window used for processing=", N_submit_buffer)
             print("Number of workers in this cluster=", num_workers)
@@ -1185,6 +1387,7 @@ def migrate_event(
         message = "migrate_event:  illegal kwarg combination\n"
         message += "save_components options is not supported when parallel is set False"
         raise ValueError(message)
+    root_scratch_filename = None
     if save_components:
         if save_component_directory is None:
             save_dir = "./"
@@ -1197,7 +1400,7 @@ def migrate_event(
         # cannot be used with str operators like _ .  Hence this forced
         # type conversion
         savedir = str(savepath)
-        root_scratch_filename = savedir + "/{}".format(sid)
+        root_scratch_filename = str(savepath / f"{sid}-{uuid4().hex}")
     if verbose:
         print("/////migrate_event setup//////////////////////////////////////")
         if parallel:
@@ -1260,6 +1463,16 @@ def migrate_event(
             f"number of plane wave Seismogram objects for sid={sid} is {n_total_this_sid}"
         )
     gridid_list = db.wf_Seismogram.find(query).distinct("gridid")
+    if traced_geometry is not None:
+        if not receiver_timing:
+            raise ValueError("traced_geometry requires receiver_timing=True")
+        if not isinstance(traced_geometry, Mapping):
+            raise TypeError("traced_geometry must map gridids to GCLvectorfield3d")
+        if any(
+            not isinstance(traced_geometry.get(gridid), GCLvectorfield3d)
+            for gridid in gridid_list
+        ):
+            raise ValueError("A traced GCLvectorfield3d is required for every selected gridid")
     # exit after printing memory estimates if dryrun is enabled
     if monitor_memory or dryrun:
         # ignore source_collection to create this object
@@ -1313,6 +1526,14 @@ def migrate_event(
     # this control metadata container around.  The dark side is if any
     # new parameters are added changes are required in this function
     control = _build_control_metadata(pf)
+    if transport_s_polarization:
+        if traced_geometry is None:
+            raise ValueError("transport_s_polarization requires traced_geometry")
+        control["transport_s_polarization"] = True
+    if ps_phase_gradient:
+        if not receiver_timing and control["use_grt_weights"] and not control["stack_only"]:
+            raise ValueError("ps_phase_gradient requires receiver_timing=True")
+        control["ps_phase_gradient"] = True
     if verbose:
         print("Successfully built internal control structure from pf input")
 
@@ -1325,10 +1546,13 @@ def migrate_event(
         imggrid = GCLdbread_by_name(
             db, imgname, object_type="pwmig::gclgrid::GCLgrid3d"
         )
-        migrated_image = GCLvectorfield3d(imggrid, 5)
+        matched = weighting_mode(control) != "solid_angle"
+        migrated_image = GCLvectorfield3d(imggrid, 6 if matched else 5)
         del imggrid
         migrated_image.zero()
         migrated_image.name = output_image_name
+        if aperture_stencil is not None:
+            aperture = _ApertureIntegral(migrated_image, aperture_stencil)
     # used only if save_components is true but tiny cost to just create it
     # to avoid logic errors downstream
     pickle_file_offset_list = list()
@@ -1374,8 +1598,11 @@ def migrate_event(
     if verbose:
         t0 = time.time()
         print("Starting to compute incident P wave raygrid volume")
+    if receiver_timing and use3d:
+        raise ValueError("Automatic receiver timing requires a 1-D incident model")
+    phase_options = {"phase": ["P", "Pdiff"]} if receiver_timing else {}
     svm0 = BuildSlownessGrid(
-        parent, source_lat, source_lon, source_depth, verbose=verbose
+        parent, source_lat, source_lon, source_depth, verbose=verbose, **phase_options
     )
     if verbose:
         print(
@@ -1394,6 +1621,8 @@ def migrate_event(
         zdecfac,
         control["use_3d_velocity_model"],
     )
+    if receiver_timing:
+        TPfield = receiver_timed_p_grid(TPfield, source_lat, source_lon, source_depth)
     # this can be deleted now
     del Up3d
     if verbose:
@@ -1412,177 +1641,85 @@ def migrate_event(
         # scatter returns after the data is at the scheduler but not
         # all the workers
         dask_client.wait_for_workers(num_workers, timeout=300)
-        f_parent = dask_client.scatter(parent, broadcast=True)
-        f_TPfield = dask_client.scatter(TPfield, broadcast=True)
-        f_svm0 = dask_client.scatter(svm0, broadcast=True)
-        f_Us3d = dask_client.scatter(Us3d, broadcast=True)
-        f_Vp1d = dask_client.scatter(Vp1d, broadcast=True)
-        f_Vs1d = dask_client.scatter(Vs1d, broadcast=True)
-        # this one isn't that large but probably better pushed this way
-        f_control = dask_client.scatter(control, broadcast=True)
+        # Use invocation-local scheduler keys and keep read-only inputs on workers.
+        objects = [parent, TPfield, svm0, Us3d, Vp1d, Vs1d, control]
+        n_inputs = len(objects)
+        if ray_kernel is not None:
+            objects.append(ray_kernel)
+        common = dask_client.scatter(
+            objects,
+            broadcast=True,
+            hash=False,
+        )
         if verbose:
             print("Time to send common data to all workers=", time.time() - t0_scatter)
         t0_process = time.time()
-        if save_components:
+        submissions = (
+            dask_client.submit(
+                _migrate_component_parallel,
+                {**query, "gridid": gridid},
+                db.name,
+                *common[:n_inputs],
+                ray_kernel=common[n_inputs] if ray_kernel is not None else None,
+                traced_geometry=None if traced_geometry is None else traced_geometry[gridid],
+                verbose=verbose,
+                file_rootpath=root_scratch_filename,
+                monitor_memory=monitor_memory,
+                return_gridid=aperture_stencil is not None,
+                pure=False,
+            )
+            for gridid in gridid_list
+        )
+        try:
+            initial = islice(submissions, N_submit_buffer)
 
-            futures_list = []
-            N_q = len(gridid_list)
-            i_q = 0
-            for gridid in gridid_list:
-                query["gridid"] = gridid
-                if verbose:
-                    print("Submitting data for gridid=", gridid, " for processing")
-                f = dask_client.submit(
-                    _migrate_component_parallel,
-                    query,
-                    db.name,
-                    f_parent,
-                    f_TPfield,
-                    f_svm0,
-                    f_Us3d,
-                    f_Vp1d,
-                    f_Vs1d,
-                    f_control,
-                    file_rootpath=root_scratch_filename,
-                    monitor_memory=monitor_memory,
-                )
-                futures_list.append(f)
-                i_q += 1
-                if i_q >= N_submit_buffer:
-                    break
-            seq = ddist.as_completed(futures_list)
-            for f in seq:
-                t0sum = time.time()
-                # this s a large grid object when accumulate is true but
-                # only a tuple otherwise
-                f_result = f.result()
-                if save_components:
-                    pickle_file_offset_list.append(f_result)
-                elif accumulate:
-                    migrated_image += f_result
-                    del pwdgrid
+            def submit_next():
+                return next(submissions, None)
 
-                # this seems necessary to force dask to release worker memory
-                # used by f
-                dask_client.cancel(f)
-                del f
-                if verbose:
+            completed = _completed_components(dask_client, initial, submit_next)
+            with closing(completed) as results:
+                for component in results:
                     if save_components:
-                        print(
-                            "Time to write data to scratch file=", time.time() - t0sum
-                        )
-                    elif accumulate:
-                        print(
-                            "Time to accumulate these data in master=",
-                            time.time() - t0sum,
-                        )
-                if i_q < N_q:
-                    if verbose:
-                        print(
-                            "Submitting data for gridid=",
-                            gridid_list[i_q],
-                            " for processing",
-                        )
-                    query["gridid"] = gridid_list[i_q]
-                    new_f = dask_client.submit(
-                        _migrate_component_parallel,
-                        query,
-                        db.name,
-                        f_parent,
-                        f_TPfield,
-                        f_svm0,
-                        f_Us3d,
-                        f_Vp1d,
-                        f_Vs1d,
-                        f_control,
-                        file_rootpath=root_scratch_filename,
-                    )
-                    seq.add(new_f)
-                    i_q += 1
+                        pickle_file_offset_list.append(component)
+                    elif aperture_stencil is None:
+                        migrated_image += component
+                    else:
+                        gridid, native_raygrid = component
+                        aperture.add(gridid, native_raygrid)
+        finally:
+            for future in common:
+                future.release()
 
-            if save_components and not clear_scratch_data:
-                dirfile = make_index_filename(savedir, sid)
-                with open(dirfile, "wb") as fh:
-                    pickle.dump(pickle_file_offset_list, fh)
-            if accumulate and save_components:
+        if save_components:
+            if accumulate:
                 migrated_image = sum_components_by_file(
                     dask_client,
                     migrated_image,
                     pickle_file_offset_list,
                     verbose=verbose,
                 )
+            index_path = Path(make_index_filename(savedir, sid))
             if clear_scratch_data:
-                Ndeleted = delete_scratch_files(pickle_file_offset_list)
+                index_path.unlink(missing_ok=True)
+                count = delete_scratch_files(pickle_file_offset_list)
                 if verbose:
-                    print("Finished processing event ", sid)
-                    print("Deleted ", Ndeleted, " scratch files before returning")
-
-            if verbose:
-                print(
-                    "Time to run parallel section for this event=",
-                    time.time() - t0_process,
-                )
+                    print("Deleted", count, "scratch files for event", sid)
+            else:
+                temporary_index = Path(f"{root_scratch_filename}.index.tmp")
+                try:
+                    with temporary_index.open("wb") as fh:
+                        pickle.dump(pickle_file_offset_list, fh)
+                    temporary_index.replace(index_path)
+                finally:
+                    temporary_index.unlink(missing_ok=True)
             if not accumulate:
-                # nothing to return in this case as nothing was summed into
-                # migrated_image, which is the normal return
                 return None
-        else:
-            futures_list = []
-            for gridid in gridid_list:
-                query["gridid"] = gridid
-                f = dask_client.submit(
-                    _migrate_component_parallel,
-                    query,
-                    db.name,
-                    f_parent,
-                    f_TPfield,
-                    f_svm0,
-                    f_Us3d,
-                    f_Vp1d,
-                    f_Vs1d,
-                    f_control,
-                    file_rootpath=root_scratch_filename,
-                )
-                futures_list.append(f)
-
-            # Binary tree reduction for parallel accumulation with timely garbage collection
-            def add_images(a, b):
-                # Function to add two migrated image components.
-                # not certain this name test is necessary but results will
-                # be corupted it it is not satisfied
-                if a.name == output_image_name:
-                    a += b
-                    return a
-                elif b.name == output_image_name:
-                    b += a
-                    return b
-                else:
-                    message = "add_images function received invalid input\n"
-                    message += "grid a name attribute={} and grid b name attribute={}\n".format(
-                        a.name, b.name
-                    )
-                    message += "Neither match required name={}".format(
-                        output_image_name
-                    )
-                    raise RuntimeError(message)
-
-            while len(futures_list) > 1:
-                new_futures = []
-                for i in range(0, len(futures_list), 2):
-                    if i + 1 < len(futures_list):
-                        # Submit a task to add two futures concurrently.
-                        sum_future = dask_client.submit(
-                            add_images, futures_list[i], futures_list[i + 1]
-                        )
-                        new_futures.append(sum_future)
-                    else:
-                        # Carry forward the odd future.
-                        new_futures.append(futures_list[i])
-                futures_list = new_futures
-
-            migrated_image = futures_list[0].result()
+        if verbose:
+            print(
+                "Time to run parallel section for this event=",
+                time.time() - t0_process,
+            )
     else:
-        i = 0
         for gridid in gridid_list:
             print("Working on gridid=", gridid)
             t0 = time.time()
@@ -1591,18 +1728,144 @@ def migrate_event(
             pwensemble = db.read_data(cursor, collection="wf_Seismogram")
             cursor.close()
             t1 = time.time()
-            pwdgrid = migrate_component(
-                pwensemble, parent, TPfield, svm0, Us3d, Vp1d, Vs1d, control
+            pwdgrid = _native_migrate_component(
+                pwensemble, parent, TPfield, svm0, Us3d, Vp1d, Vs1d, control,
+                ray_kernel=ray_kernel,
+                traced_geometry=None if traced_geometry is None else traced_geometry[gridid],
             )
             t2 = time.time()
-            if i == 0:
-                migrated_image = pwdgrid
+            _validate_migration_component(pwdgrid, f"event {sid!r}, gridid {gridid!r}")
+            if aperture_stencil is not None:
+                aperture.add(gridid, pwdgrid)
             else:
                 migrated_image += pwdgrid
             t3 = time.time()
-            print("Time to read data=", t1=t0)
-            print("Time to run migrate_component=", t2 - t1)
-            print("Time to sum grids=", t3 - t2)
-            i += 1
-    # this return needs to move after assimilating parallel summer
+            if verbose:
+                print("Time to read data=", t1 - t0)
+                print("Time to run migrate_component=", t2 - t1)
+                print("Time to sum grids=", t3 - t2)
+    if aperture_stencil is not None:
+        aperture.finish()
+    if station_detail is not None:
+        from pwmigpy.pwmig.raytrace import station_residual_image
+
+        correction, _ = station_residual_image(**station_detail)
+        samples = extract_data_array(migrated_image)
+        samples[..., 1] += samples[..., 5] * correction.reshape(samples.shape[:-1])
+        load_numpy_data(migrated_image, samples)
     return migrated_image
+
+
+def migrate_directions(
+    events, rotations=None, *, damping=None, steps=20,
+    detail_sectors=None, detail_half_window=0, detail_families=None,
+):
+    """Migrate matched events with optional directional station detail.
+
+    Each event is a migrate_event keyword dictionary on a common grid.
+    With detail_sectors, supply a station_detail dictionary per event and
+    a sector label per event. All members of a sector are excluded when
+    selecting its correction. If related earthquakes have different source
+    IDs, pass detail_families to check disjointness across sectors.
+    The half window is in depth samples. With no rotations, pool by
+    matched exposure within each sector and average illuminated sectors
+    equally. The output exposure is the total physical matched weight.
+    To additionally separate a path field,
+    supply one incident-frame interpolation matrix per event and damping.
+    Do not include validation events in this call.
+    """
+    import numpy as np
+    from pwmigpy.pwmig.raytrace import (
+        directional_detail_weights, separate_directional_paths, station_residual_image,
+    )
+
+    events = list(events)
+    if rotations is not None:
+        rotations = list(rotations)
+        if len(rotations) != len(events) or damping is None:
+            raise ValueError("Supply one incident transform per event and damping")
+    elif damping is not None or detail_sectors is None:
+        raise ValueError("Specify rotations with damping or directional station detail")
+    if len(events) < 2:
+        raise ValueError("Supply at least two events")
+    if detail_families is not None:
+        detail_families = list(detail_families)
+        if detail_sectors is None or len(detail_families) != len(events):
+            raise ValueError("Supply one family and sector per event")
+    if detail_sectors is not None:
+        detail_sectors = list(detail_sectors)
+        if len(detail_sectors) != len(events) or len(set(detail_sectors)) < 3:
+            raise ValueError("Supply one label per event and at least three sectors")
+        if any(event.get("station_detail") is None for event in events):
+            raise ValueError("Directional selection requires station_detail for every event")
+
+        identities = [(event["dbname"], event["sid"]) for event in events]
+        if len(set(identities)) != len(events):
+            raise ValueError("A source cannot be repeated in directional selection")
+        if detail_families is not None:
+            assigned = {}
+            for family, label in zip(detail_families, detail_sectors):
+                if assigned.setdefault(family, label) != label:
+                    raise ValueError("An event family cannot supply independent sectors")
+
+    numerators, exposures, details, support = [], [], [], []
+    pooled = {}
+    first = None
+    for index, event in enumerate(events):
+        options = dict(event)
+        if detail_sectors is not None:
+            spec = options.pop("station_detail")
+        field = migrate_event(**options)
+        if field is None or field.nv != 6:
+            raise ValueError("Each direction must return a matched migration grid")
+        if first is None:
+            first = field
+        elif not first.same_coordinates(field):
+            raise ValueError("All directions must share geographic coordinates")
+        a = extract_data_array(field).reshape(-1, field.n3, 6)
+        # Only the path inversion needs individual events. Otherwise keep
+        # four accumulators per sector, irrespective of earthquake count.
+        key = index if rotations is not None else detail_sectors[index]
+        if key not in pooled:
+            pooled[key] = len(numerators)
+            numerators.append(np.zeros(a.shape[:-1]))
+            exposures.append(np.zeros(a.shape[:-1]))
+            if detail_sectors is not None:
+                details.append(np.zeros(a.shape[:-1]))
+                support.append(np.zeros(a.shape[:-1]))
+        slot = pooled[key]
+        numerators[slot] += a[..., 1]
+        exposures[slot] += a[..., 5]
+        if detail_sectors is not None:
+            correction, _ = station_residual_image(**spec)
+            covered = np.asarray(np.sum(spec["footprint"], axis=1)).reshape(a.shape[:-1]) > 0
+            mass = np.where(covered, a[..., 5], 0.0)
+            details[slot] += mass * correction.reshape(mass.shape)
+            support[slot] += mass
+
+    if detail_sectors is not None:
+        labels = detail_sectors if rotations is not None else list(pooled)
+        means = [
+            np.divide(d, w, out=np.zeros_like(d), where=w > 0)
+            for d, w in zip(details, support)
+        ]
+        gates = directional_detail_weights(
+            means, support, labels, half_window=detail_half_window
+        )
+        for i, sector in enumerate(labels):
+            numerators[i] += gates[sector] * details[i]
+    if rotations is None:
+        weight = sum(exposures)
+        count = sum((w > 0).astype(int) for w in exposures)
+        receiver = sum(
+            np.divide(n, w, out=np.zeros_like(n), where=w > 0)
+            for n, w in zip(numerators, exposures)
+        )
+        receiver /= np.maximum(count, 1)
+        path = None
+    else:
+        receiver, path, weight = separate_directional_paths(
+            numerators, exposures, rotations, damping=damping, steps=steps
+        )
+    shape = (first.n1, first.n2, first.n3)
+    return dict(receiver=receiver.reshape(shape), path=path, exposure=weight.reshape(shape))

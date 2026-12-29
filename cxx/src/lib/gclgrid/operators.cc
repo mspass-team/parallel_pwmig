@@ -1,3 +1,7 @@
+#include "pwmig/gclgrid/remap_weights_private.h"
+#include <algorithm>
+#include <array>
+#include <limits>
 #include <stdio.h>
 #include <float.h>
 #include <sstream>
@@ -516,29 +520,165 @@ GCLscalarfield3d& GCLscalarfield3d::operator+=(const GCLscalarfield3d& g)
 // system.  This was found important as early versions spent a lot
 // of cpu time doing geographic conversions.
 
+namespace
+{
+using Point3 = std::array<double, 3>;
+using RemapWeights = std::array<double, 8>;
+
+Point3 cross(const Point3& a, const Point3& b)
+{
+  return {a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2],
+          a[0]*b[1] - a[1]*b[0]};
+}
+
+double dot(const Point3& a, const Point3& b)
+{
+  return a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+}
+
+double max_abs(const Point3& p)
+{
+  return std::max({std::abs(p[0]), std::abs(p[1]), std::abs(p[2])});
+}
+
+bool remap_weights(const GCLgrid3d& grid, const Cartesian_point& point,
+                   int i, int j, int k, RemapWeights& weights)
+{
+  const Point3 origin{grid.x1[i][j][k], grid.x2[i][j][k], grid.x3[i][j][k]};
+  const Point3 target{point.x1-origin[0], point.x2-origin[1], point.x3-origin[2]};
+  std::array<Point3, 8> corners;
+  Point3 low{}, high{};
+  double scale = std::max({1.0, max_abs(origin), max_abs(target)});
+  for (int corner=0; corner<8; ++corner)
+  {
+    const int a=i+(corner&1), b=j+((corner>>1)&1), c=k+(corner>>2);
+    const Point3 x{grid.x1[a][b][c]-origin[0], grid.x2[a][b][c]-origin[1],
+                   grid.x3[a][b][c]-origin[2]};
+    for (int axis=0; axis<3; ++axis)
+    {
+      if (!std::isfinite(x[axis]))
+        return false;
+      low[axis] = std::min(low[axis], x[axis]);
+      high[axis] = std::max(high[axis], x[axis]);
+    }
+    scale = std::max(scale, max_abs(x));
+    corners[corner] = x;
+  }
+  constexpr double eps = std::numeric_limits<double>::epsilon();
+  const double tolerance = 64.0*eps*scale;
+  for (int axis=0; axis<3; ++axis)
+    if (target[axis]<low[axis]-tolerance || target[axis]>high[axis]+tolerance)
+      return false;
+
+  // Solve the actual eight-corner isoparametric map. A tolerant lookup
+  // identifies a candidate, and only this inverse establishes its support.
+  Point3 q{0.5, 0.5, 0.5};
+  double initial_det = 0.0;
+  for (int iteration=0; iteration<14; ++iteration)
+  {
+    Point3 residual{-target[0], -target[1], -target[2]};
+    std::array<Point3, 3> jacobian{};
+    for (int corner=0; corner<8; ++corner)
+    {
+      const int a=corner&1, b=(corner>>1)&1, c=corner>>2;
+      const double u=a ? q[0] : 1.0-q[0];
+      const double v=b ? q[1] : 1.0-q[1];
+      const double w=c ? q[2] : 1.0-q[2];
+      const Point3 derivative{(a ? 1.0 : -1.0)*v*w,
+                              (b ? 1.0 : -1.0)*u*w,
+                              (c ? 1.0 : -1.0)*u*v};
+      for (int axis=0; axis<3; ++axis)
+      {
+        residual[axis] += u*v*w*corners[corner][axis];
+        for (int column=0; column<3; ++column)
+          jacobian[column][axis] += derivative[column]*corners[corner][axis];
+      }
+    }
+    const std::array<Point3, 3> cofactors{
+      cross(jacobian[1], jacobian[2]), cross(jacobian[2], jacobian[0]),
+      cross(jacobian[0], jacobian[1])};
+    const double det = dot(jacobian[0], cofactors[0]);
+    const double norm_product = max_abs(jacobian[0])*max_abs(jacobian[1])
+                                  *max_abs(jacobian[2]);
+    if (!std::isfinite(det) || !std::isfinite(norm_product)
+        || std::abs(det)<=64.0*eps*norm_product)
+      return false;
+    if (iteration==0)
+      initial_det = det;
+    else if (std::signbit(det)!=std::signbit(initial_det))
+      return false;
+
+    if (max_abs(residual)<=tolerance)
+    {
+      for (int axis=0; axis<3; ++axis)
+      {
+        const double local_tol = 3.0*tolerance*max_abs(cofactors[axis])/std::abs(det);
+        if (!std::isfinite(local_tol) || local_tol>1.0e-8
+            || q[axis]<-local_tol || q[axis]>1.0+local_tol)
+          return false;
+        // Snap roundoff at faces before constructing convex weights.
+        q[axis] = std::clamp(q[axis], 0.0, 1.0);
+      }
+      for (int corner=0; corner<8; ++corner)
+        weights[corner] = (corner&1 ? q[0] : 1.0-q[0])
+                         *(corner&2 ? q[1] : 1.0-q[1])
+                         *(corner&4 ? q[2] : 1.0-q[2]);
+      return true;
+    }
+    for (int axis=0; axis<3; ++axis)
+    {
+      q[axis] -= dot(cofactors[axis], residual)/det;
+      if (!std::isfinite(q[axis]) || q[axis]<-2.0 || q[axis]>3.0)
+        return false;
+    }
+  }
+  return false;
+}
+
+}
+
+bool find_remap_weights(const GCLgrid3d& grid, const Cartesian_point& point,
+                        int& i, int& j, int& k, RemapWeights& weights)
+{
+  if (remap_weights(grid, point, i, j, k, weights))
+    return true;
+  // Search each bounded shell only after the closer cells fail.
+  // Fast lookup can leave the true cell two indices away near a face.
+  for (int radius : {1,2})
+    for (int a=std::max(0,i-radius); a<=std::min(grid.n1-2,i+radius); ++a)
+      for (int b=std::max(0,j-radius); b<=std::min(grid.n2-2,j+radius); ++b)
+        for (int c=std::max(0,k-radius); c<=std::min(grid.n3-2,k+radius); ++c)
+          if (std::max({std::abs(a-i),std::abs(b-j),std::abs(c-k)})==radius
+              && remap_weights(grid, point, a,b,c,weights))
+          {
+            i=a;
+            j=b;
+            k=c;
+            return true;
+          }
+  return false;
+}
+
 GCLvectorfield3d& GCLvectorfield3d::operator+=(const GCLvectorfield3d& g)
 {
-	int i,j,k,l;
-	double *valnew;
-	int err;
-	bool remap;
-	Cartesian_point cx;
-	Geographic_point gp;
-	/* this used to be here, but caused const collision problem.  I don't
-	think it does anything so I'm going to just comment it out for now until
-	I'm sure */
-	//g.reset_index();
-
-	if(*this==g)
-		remap=false;
-	else
-		remap=true;
-  if( !remap && (this->n1 == g.n1) && (this->n2 == g.n2) && (this->n3 == g.n3) 
-        && (this->nv == g.nv) )
+  if(val==nullptr || g.val==nullptr)
+    return *this;
+  if(nv!=g.nv)
+    throw GCLgridError("Cannot sum vector fields with different component counts");
+  const bool remap = !(*this==g);
+  // Frame equality only compares origin and orientation.  Beams with
+  // different S azimuths can have the same shape but different node locations.
+  bool same_nodes=false;
+  if(!remap && n1==g.n1 && n2==g.n2 && n3==g.n3
+       && n1>0 && n2>0 && n3>0)
   {
-    /* Fast copy possible if all sizes are equal. There is a tiny chance two 
-     * grids with identical sizes and the same origin (remap true) shouldn't 
-     * be merged but not a concern in this package. */
+    const auto count=static_cast<size_t>(n1)*n2*n3;
+    same_nodes=std::equal(x1[0][0],x1[0][0]+count,g.x1[0][0])
+      && std::equal(x2[0][0],x2[0][0]+count,g.x2[0][0])
+      && std::equal(x3[0][0],x3[0][0]+count,g.x3[0][0]);
+  }
+  if(same_nodes)
+  {
     double *lhsptr,*rhsptr;
     lhsptr = ***this->val;
     rhsptr = ***g.val;
@@ -547,77 +687,55 @@ GCLvectorfield3d& GCLvectorfield3d::operator+=(const GCLvectorfield3d& g)
     for(int i=0;i<(this->n1*this->n2*this->n3*this->nv);++i,++lhsptr,++rhsptr)
       *lhsptr += (*rhsptr);
   }
-  else
+  else if (g.n1>=2 && g.n2>=2 && g.n3>=2)
   {
-    stringstream ss;
-  	std::vector<int> origin_index;  //needed below for parallel_lookup revision
-  	/* these are altered within the loop below by parallel_lookup */
-  	int ix1,ix2,ix3;
-          origin_index = g.get_lookup_origin();
-          ix1=origin_index[0];
-          ix2=origin_index[1];
-          ix3=origin_index[2];
-  	for(i=0;i<n1;++i)
-  	{
-  		for(j=0;j<n2;++j)
-  		{
-  			for(k=0;k<n3;++k)
-  			{
-  				if(remap)
-  				{
-  					gp = geo_coordinates(i,j,k);
-  					cx = g.gtoc(gp.lat,gp.lon,gp.r);
-  				}
-  				else
-  				{
-  					cx.x1=x1[i][j][k];
-  					cx.x2=x2[i][j][k];
-  					cx.x3=x3[i][j][k];
-  				}
-  
-  				err=g.parallel_lookup(cx.x1,cx.x2,cx.x3,ix1,ix2,ix3);
-  				switch(err)
-  				{
-  				case 1:
-  				  /* 1 always means the point is outside the extents or
-  				  was found be a search to be outside the grid.  In that case we
-  				  just do nothing and keep going */
-  				  break;
-  				case -1:
-  					/* this means the search failed.  To assure it isn't a nonconvergence
-  					problem from an inappropriate starting point we try again
-  					iterating from the lookup origin   */
-  					origin_index=this->get_lookup_origin();
-  					ix1=origin_index[0];
-  					ix2=origin_index[1];
-  					ix3=origin_index[2];
-  					err=g.parallel_lookup(cx.x1,cx.x2,cx.x3,ix1,ix2,ix3);
-  					/* Subtle detail of switch is exploited here.  If err is zero
-  					this falls to the case 0 and the result is set with interpolate.
-  					When nonzero we skip and do nothing to this point. We do, however,
-  					reset the origin in case lookup left it in a weird place. */
-  					if(err!=0)
-  					{
-  						ix1=origin_index[0];
-  						ix2=origin_index[1];
-  						ix3=origin_index[2];
-  					  break;
-  				  }
-  				case 0:
-  					valnew = g.parallel_interpolate(cx.x1,cx.x2,cx.x3,ix1,ix2,ix3);
-  					for(l=0;l<nv;++l) val[i][j][k][l]+=valnew[l];
-  					delete [] valnew;
-  					break;
-  				default:
-  				  stringstream ss;
-  				  ss << "Illegal return code "<<err<<" from GCLgrid3d::lookup function"<<endl;
-  				  throw GCLgridError(ss.str());
-  				};
-  			}
-  		}
-  	}
+    const auto origin = g.get_lookup_origin();
+    int ix1=origin[0], ix2=origin[1], ix3=origin[2];
+    for (int i=0; i<n1; ++i)
+      for (int j=0; j<n2; ++j)
+        for (int k=0; k<n3; ++k)
+        {
+          Cartesian_point point;
+          if (remap)
+          {
+            const auto geo = geo_coordinates(i,j,k);
+            point = g.gtoc(geo.lat,geo.lon,geo.r);
+          }
+          else
+          {
+            point.x1=x1[i][j][k];
+            point.x2=x2[i][j][k];
+            point.x3=x3[i][j][k];
+          }
+          if (!std::isfinite(point.x1) || !std::isfinite(point.x2) || !std::isfinite(point.x3)
+              || point.x1<g.x1low || point.x1>g.x1high
+              || point.x2<g.x2low || point.x2>g.x2high
+              || point.x3<g.x3low || point.x3>g.x3high)
+            continue;
+          int result = g.parallel_lookup(point.x1,point.x2,point.x3,ix1,ix2,ix3);
+          if (result==-1)
+          {
+            ix1=origin[0];
+            ix2=origin[1];
+            ix3=origin[2];
+            result = g.parallel_lookup(point.x1,point.x2,point.x3,ix1,ix2,ix3);
+          }
+          if (result==-1)
+            continue;
+          RemapWeights weights;
+          if (!find_remap_weights(g,point,ix1,ix2,ix3,weights))
+            continue;
+          for (int component=0; component<nv; ++component)
+          {
+            double value=0.0;
+            for (int corner=0; corner<8; ++corner)
+              value += weights[corner] * g.val[ix1+(corner&1)]
+                                  [ix2+((corner>>1)&1)][ix3+(corner>>2)][component];
+            val[i][j][k][component] += value;
+          }
+        }
   }
-	return *this;
+  return *this;
 }
 GCLvectorfield3d GCLvectorfield3d::operator+(const GCLvectorfield3d& g) const
 {

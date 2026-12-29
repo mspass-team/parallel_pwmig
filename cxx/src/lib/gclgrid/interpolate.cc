@@ -136,29 +136,13 @@ double *GCLvectorfield3d::parallel_interpolate(const double xp1, const double xp
     const int i0, const int j0, const int k0) const
 {
 	int l;
-	/* This depends on a static being initialized once on first call */
-	static double xplast[3]={0.0,0.0,0.0};
-	static double weights[8];
+	double weights[8];
+	double xp[3] = {xp1, xp2, xp3};
+	const int i = i0, j = j0, k = k0;
+	compute_element_weights(this, i, j, k, xp, weights);
 	double *f = new double[nv];
-	int i,j,k;
-
-	i=i0;
-	j=j0;
-	k=k0;
-
-	if( (xp1!=xplast[0]) || (xp2!=xplast[1]) || (xp3!=xplast[2]) )
-	{
-		double xp[3];
-		xp[0]=xp1;
-		xp[1]=xp2;
-		xp[2]=xp3;
-		compute_element_weights(dynamic_cast<const GCLgrid3d *>(this),
-			i,j,k,xp,weights);
-	}
-	/* Compute interpolated vector as a linear combination of the
-	 * corners using weights just computed (or from the last pass)
-	 * Use the BLAS for large vectors, but use the scalar form for
-	 * smaller vectors.
+	/* Combine the corners using the weights for this grid and cell.
+	 * Use the BLAS for large vectors and a loop for smaller vectors.
 	 */
 	if(nv>=BLAS_LIMIT)
 	{
@@ -187,9 +171,6 @@ double *GCLvectorfield3d::parallel_interpolate(const double xp1, const double xp
 		f[l]+=weights[7]*val[i+1][j+1][k][l];
 	    }
 	}
-	xplast[0]=xp1;
-	xplast[1]=xp2;
-	xplast[2]=xp3;
 	return(f);
 }
 /* Small wrapper for backward compatibility */
@@ -204,26 +185,13 @@ double GCLscalarfield3d::interpolate (const double xp1, const double xp2, const 
 double GCLscalarfield3d::parallel_interpolate(const double xp1, const double xp2, const double xp3,
 	const int i0, const int j0, const int k0) const
 {
-	/* This depends on a static being initialized once on first call */
-	static double xplast[3]={0.0,0.0,0.0};
-	static double weights[8];
-	double f;
-	int i,j,k;
-
-	i=i0;
-	j=j0;
-	k=k0;
-
-	if( (xp1!=xplast[0]) || (xp2!=xplast[1]) || (xp3!=xplast[2]) )
-	{
-		double xp[3];
-		xp[0]=xp1;
-		xp[1]=xp2;
-		xp[2]=xp3;
-		compute_element_weights(dynamic_cast<const GCLgrid3d *>(this),
-			i,j,k,xp,weights);
-	}
-
+    // A coordinate alone does not identify the cell or even the grid.
+    // Parallel workers must not reuse another ray's interpolation weights.
+    double weights[8];
+    double xp[3] = {xp1, xp2, xp3};
+    const int i = i0, j = j0, k = k0;
+    compute_element_weights(this, i, j, k, xp, weights);
+    double f;
 	f=0.0;
 	f+=weights[0]* val[i][j][k];
 	f+=weights[1]*val[i][j][k+1];
@@ -233,10 +201,6 @@ double GCLscalarfield3d::parallel_interpolate(const double xp1, const double xp2
 	f+=weights[5]*val[i][j+1][k+1];
 	f+=weights[6]*val[i+1][j+1][k+1];
 	f+=weights[7]*val[i+1][j+1][k];
-
-	xplast[0]=xp1;
-	xplast[1]=xp2;
-	xplast[2]=xp3;
 
 	return(f);
 }

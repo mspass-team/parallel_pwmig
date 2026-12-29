@@ -1,6 +1,13 @@
 # these are loaded as the control dictionary in pwmig
 use_3d_velocity_model false
 use_grt_weights true
+use_matched_stack_normalization false
+# Optional transverse interference estimate on native rays (zero disables it).
+transverse_guard_km 0.0
+# With a positive guard, protect linear polarization at any shear angle.
+preserve_polarized_shear false
+use_residual_psf_weighting false
+use_station_plane_decomposition false
 stack_only false
 border_padding	10
 depth_padding_multiplier 1.2

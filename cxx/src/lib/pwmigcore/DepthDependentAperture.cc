@@ -92,8 +92,8 @@ double linear_interpolate_irregular(const int npts,
     int i1,i2;
     double yout;
     //silently return endpoints if outside the range
-    if (xsearch<x[0]) return(y[0]);
-    if (xsearch>x[npts-1]) return(y[npts-1]);
+    if (xsearch<=x[0]) return(y[0]);
+    if (xsearch>=x[npts-1]) return(y[npts-1]);
     for(i2=1;i2<npts;++i2)
         if(x[i2]>xsearch) break;
     i1 = i2-1;

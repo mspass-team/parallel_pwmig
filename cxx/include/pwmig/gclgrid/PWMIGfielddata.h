@@ -7,8 +7,7 @@ namespace pwmig::gclgrid
 /*! \brief Special extension of GCLvectorfield for PwMIG output.
 
 This is an extension of GCLvectorfield used only in the mspass version of
-pwmig.  It is more specialized in that it always has 5-vectors as the field
-grid data.  It extends its base in two ways.  First, it adds an accumulate
+pwmig.  It is more specialized in that its field contains five legacy components and an optional matched denominator.  It extends its base in two ways.  First, it adds an accumulate
 method.  That method does a lot more than just copy the contents of one "ray"
 datum.  (see documentation of accumulate for what is done).  Second, it adds an
 ErrorLogger component (symbol elog) that is the sum total of all error messages
@@ -19,7 +18,7 @@ class PWMIGfielddata : public pwmig::gclgrid::GCLvectorfield3d
 public:
   mspass::utility::ErrorLogger elog;
   PWMIGfielddata();
-  PWMIGfielddata(const pwmig::gclgrid::GCLgrid3d& g);
+  PWMIGfielddata(const pwmig::gclgrid::GCLgrid3d& g, bool matched_normalization=false);
   PWMIGfielddata(const PWMIGfielddata& parent);
   PWMIGfielddata& operator=(const PWMIGfielddata& parent);
   /* this constructor probably does not need to be bound to python,  It is
@@ -27,8 +26,8 @@ public:
   The args are the 3 grid dimensions and an ErrorLogger object from
   deserialization inside unpickling pybind11 function. */
   PWMIGfielddata(const int n1, const int n2, const int n3,
-    const mspass::utility::ErrorLogger elog_to_clone)
-      : GCLvectorfield3d(n1,n2,n3,5),elog(elog_to_clone){};
+    const mspass::utility::ErrorLogger elog_to_clone, int nv=5)
+      : GCLvectorfield3d(n1,n2,n3,nv),elog(elog_to_clone){};
 
   /*! Accumulate the data encapsulated in one PWMIGmigrated_seismogram object.
 
@@ -55,7 +54,8 @@ public:
     a size inconsistent with this object's internal n3 dimension.
 
   */
-  void accumulate(const pwmig::pwmigcore::PWMIGmigrated_seismogram& d);
+  void accumulate(const pwmig::pwmigcore::PWMIGmigrated_seismogram& d,
+                  double beam_weight=1.0);
 };
 
 } // End namespace

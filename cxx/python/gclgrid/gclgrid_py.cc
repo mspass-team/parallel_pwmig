@@ -9,6 +9,8 @@
 #include <pybind11/operators.h>
 #include <pybind11/embed.h>
 
+#include <algorithm>
+
 #include <boost/archive/basic_archive.hpp>
 #include <boost/archive/text_iarchive.hpp>
 #include <boost/archive/text_oarchive.hpp>
@@ -527,6 +529,16 @@ py::class_<GCLgrid3d,BasicGCLgrid>(m,"GCLgrid3d",py::buffer_protocol(),
   .def("get_index",&GCLgrid3d::get_index,"Return index position found with lookup")
   .def("geo_coordinates",&GCLgrid3d::geo_coordinates,"Return geo coordinate struct")
   .def("get_coordinates",&GCLgrid3d::get_coordinates,"Fetch grid point defined in Cartesian system")
+  .def("same_coordinates", [](const GCLgrid3d& a, const GCLgrid3d& b) {
+    if (a.n1<=0 || a.n2<=0 || a.n3<=0 || a.n1!=b.n1 || a.n2!=b.n2 || a.n3!=b.n3 ||
+        a.lat0!=b.lat0 || a.lon0!=b.lon0 || a.r0!=b.r0 || a.azimuth_y!=b.azimuth_y)
+      return false;
+    const auto count=static_cast<size_t>(a.n1)*a.n2*a.n3;
+    return std::equal(a.x1[0][0],a.x1[0][0]+count,b.x1[0][0])
+      && std::equal(a.x2[0][0],a.x2[0][0]+count,b.x2[0][0])
+      && std::equal(a.x3[0][0],a.x3[0][0]+count,b.x3[0][0]);
+  }, "Check whether both grids have the same coordinate frame and node positions",
+     py::call_guard<py::gil_scoped_release>())
   .def("lat",&GCLgrid3d::lat,"Get latitude (radians) of a grid point specified by three index ints")
   .def("lon",&GCLgrid3d::lon,"Get longitude (radians) of a grid point specified by three index ints")
   .def("r",&GCLgrid3d::r,"Get radial distance from earth center (km) of a grid point specified by three index ints")
@@ -912,9 +924,11 @@ py::class_<GCLvectorfield3d,GCLgrid3d>(m,"GCLvectorfield3d","Three-dimensional g
 py::class_<PWMIGfielddata,GCLvectorfield3d>(m,"PWMIGfielddata",
     "Extension of generic GCLvectorfield3d for pwmig output - mostly add error logger")
   .def(py::init<>())
-  .def(py::init<const pwmig::gclgrid::GCLgrid3d>())
+  .def(py::init<const pwmig::gclgrid::GCLgrid3d&, bool>(),
+       py::arg("grid"), py::arg("matched_normalization")=false)
   .def(py::init<const pwmig::gclgrid::PWMIGfielddata>())
-  .def("accumulate",&PWMIGfielddata::accumulate,"Sum a single seismogram like migrated output to field",py::call_guard<py::gil_scoped_release>())
+  .def("accumulate",&PWMIGfielddata::accumulate,"Sum a single seismogram like migrated output to field",
+       py::arg("data"), py::arg("beam_weight")=1.0, py::call_guard<py::gil_scoped_release>())
   .def_readwrite("elog",&PWMIGfielddata::elog,"ErrorLogger object for handling errors in mspass way")
   /* This is annoyingly parallel to GCLvectorfield3d but I don't see how to do it
   with pybind11 to use inheritance unless we did a double pickle which would be a
@@ -981,7 +995,9 @@ py::class_<PWMIGfielddata,GCLvectorfield3d>(m,"PWMIGfielddata",
       stringstream ss(t[6].cast<std::string>());
       boost::archive::text_iarchive ar(ss);
       ar>>elog_to_clone;
-      result=PWMIGfielddata(n1,n2,n3,elog_to_clone);
+      if (nv != 5 && nv != 6)
+        throw py::value_error("A migrated field requires five or six components");
+      result=PWMIGfielddata(n1,n2,n3,elog_to_clone,nv);
       /* This template function takes all the parameters from md and
       sets the transformation vector and matrix properly.  It does NOT
       alloc the arrays.  Hence for zero size we can just return */

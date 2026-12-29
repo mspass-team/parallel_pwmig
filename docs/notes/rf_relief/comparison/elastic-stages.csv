@@ -1,0 +1,113 @@
+engine,stage,state,method,clock,horizon_km,columns,peak_rmse_km,contrast_db,direction_cosine,relief_rmse_km,relief_correlation,flat_repeat_rms_km
+DGRtm,Added path scatterers,clean,Group sparse sectors,layered,410,32,2.25965728,6.90262972,0.73412678,,,
+DGRtm,Added path scatterers,clean,Group sparse sectors,layered,660,57,5.5648057,6.2994684,0.779431067,,,
+DGRtm,Added path scatterers,noisy,Group sparse sectors,layered,410,32,13.1773002,3.00346668,0.416060778,,,
+DGRtm,Added path scatterers,noisy,Group sparse sectors,layered,660,57,8.55313756,4.12678721,0.54602006,,,
+DGRtm,Flat boundaries,clean,Group sparse sectors,layered,410,32,4.11138234,7.81378656,0.811224558,,,
+DGRtm,Flat boundaries,clean,Group sparse sectors,layered,660,57,4.3039716,6.57054889,0.747352795,,,
+DGRtm,Flat boundaries,noisy,Group sparse sectors,layered,410,32,10.1482293,3.74628805,0.57578013,,,
+DGRtm,Flat boundaries,noisy,Group sparse sectors,layered,660,57,7.13713264,4.05638931,0.459637224,,,
+DGRtm,Full crust,clean,Group sparse beam,layered,410,32,5.43322543,5.55706749,0.729150197,2.26794084,0.851779838,
+DGRtm,Full crust,clean,Group sparse beam,layered,660,57,6.41069962,6.22576832,0.693549836,1.6633284,0.98128329,
+DGRtm,Full crust,clean,Group sparse sectors,Layered intersection,410,32,2.45306066,4.98229094,0.723424885,2.44155223,0.882983659,
+DGRtm,Full crust,clean,Group sparse sectors,Layered intersection,660,57,5.30663776,6.75862047,0.77870552,2.67346533,0.963436169,
+DGRtm,Full crust,clean,Group sparse sectors,Offset-dependent correction,410,32,1.86555478,5.31872207,0.676012467,2.68300163,0.867879376,
+DGRtm,Full crust,clean,Group sparse sectors,Offset-dependent correction,660,57,2.06645037,6.79669203,0.786568948,2.43491137,0.97956689,
+DGRtm,Full crust,clean,Group sparse sectors,Specular correction,410,32,1.58122647,5.22446977,0.687314092,2.65761389,0.874192582,
+DGRtm,Full crust,clean,Group sparse sectors,Specular correction,660,57,2.16757156,6.82885523,0.791929658,2.58414648,0.981442309,
+DGRtm,Full crust,clean,Group sparse sectors,layered,410,32,2.45306066,4.98229094,0.723424885,2.44155223,0.882983659,
+DGRtm,Full crust,clean,Group sparse sectors,layered,660,57,5.30663403,6.73618793,0.778717178,2.67353616,0.963436727,
+DGRtm,Full crust,clean,Known source beam,layered,410,32,4.54268967,4.13135508,0.732284001,2.53839593,0.930956569,
+DGRtm,Full crust,clean,Known source beam,layered,660,57,6.13710348,4.7485132,0.747935251,1.4685055,0.984530771,
+DGRtm,Full crust,clean,Narrow group sparse sectors,layered,410,32,1.72083803,2.31707267,0.824817048,3.54031754,0.418885596,
+DGRtm,Full crust,clean,Narrow group sparse sectors,layered,660,57,5.52194981,2.62563384,0.821394269,2.8913179,0.934510381,
+DGRtm,Full crust,clean,SV beam,layered,410,32,4.276272,2.324197,0.730295045,2.6450546,0.931379135,
+DGRtm,Full crust,clean,SV beam,layered,660,57,6.16463109,3.86088666,0.815512265,1.47322606,0.983849206,
+DGRtm,Full crust,noisy,Group sparse beam,layered,410,32,11.3285606,3.42473669,0.555712215,15.9037325,0.102913274,12.5797555
+DGRtm,Full crust,noisy,Group sparse beam,layered,660,57,8.41074671,4.47422396,0.486227366,9.78327186,0.36438854,10.5905848
+DGRtm,Full crust,noisy,Group sparse sectors,Layered intersection,410,32,12.0964401,2.11384317,0.535407621,20.3077947,0.117211672,
+DGRtm,Full crust,noisy,Group sparse sectors,Layered intersection,660,57,6.63429712,4.73956049,0.569153909,8.39502196,0.479889576,
+DGRtm,Full crust,noisy,Group sparse sectors,Offset-dependent correction,410,32,12.1844004,2.68836441,0.529395716,21.076665,0.120837583,
+DGRtm,Full crust,noisy,Group sparse sectors,Offset-dependent correction,660,57,5.3532864,4.32239731,0.55902926,8.87803961,0.466190348,
+DGRtm,Full crust,noisy,Group sparse sectors,Specular correction,410,32,12.0459884,2.51211528,0.529909599,21.104594,0.11986392,
+DGRtm,Full crust,noisy,Group sparse sectors,Specular correction,660,57,6.22996979,4.35661687,0.560945498,10.5452395,0.413086451,
+DGRtm,Full crust,noisy,Group sparse sectors,layered,410,32,12.0964401,2.11384317,0.535407621,20.3077947,0.117211672,17.3337925
+DGRtm,Full crust,noisy,Group sparse sectors,layered,660,57,6.63425015,4.73293122,0.569152957,8.39493489,0.47989729,8.61782813
+DGRtm,Full crust,noisy,Known source beam,layered,410,32,8.44527479,2.97473244,0.471593038,12.9545539,0.0351239445,10.6561092
+DGRtm,Full crust,noisy,Known source beam,layered,660,57,9.4338599,3.59206652,0.483975771,11.5567728,0.507459363,10.9566893
+DGRtm,Full crust,noisy,Narrow group sparse sectors,layered,410,32,9.26334524,0.885097264,0.514919829,15.9541441,-0.0929759298,13.6075006
+DGRtm,Full crust,noisy,Narrow group sparse sectors,layered,660,57,4.95682618,2.57341211,0.660430344,4.55172324,0.768712552,4.27464153
+DGRtm,Full crust,noisy,SV beam,layered,410,32,7.58804215,2.27709569,0.555111135,11.5289717,0.00516284114,9.27539104
+DGRtm,Full crust,noisy,SV beam,layered,660,57,8.1763397,3.50860717,0.572786499,10.1473102,0.493776201,10.5301633
+DGRtm,Layered,clean,Group sparse sectors,layered,410,32,2.57384995,7.5348411,0.67270009,,,
+DGRtm,Layered,clean,Group sparse sectors,layered,660,57,2.54947331,6.19828068,0.788204604,,,
+DGRtm,Layered,noisy,Group sparse sectors,layered,410,32,13.3817396,3.38397121,0.417504809,,,
+DGRtm,Layered,noisy,Group sparse sectors,layered,660,57,6.84701911,4.24795653,0.557830268,,,
+DGRtm,Primary transmission,clean,Group sparse sectors,layered,410,32,2.13670851,6.96305952,0.715487302,,,
+DGRtm,Primary transmission,clean,Group sparse sectors,layered,660,57,5.2307923,6.3096767,0.775251564,,,
+DGRtm,Primary transmission,noisy,Group sparse sectors,layered,410,32,11.1504211,3.76315069,0.523021948,,,
+DGRtm,Primary transmission,noisy,Group sparse sectors,layered,660,57,6.7804657,4.45702659,0.586422836,,,
+DGRtm,Smooth perturbation,clean,Group sparse sectors,layered,410,32,2.22983431,6.9698149,0.73170696,,,
+DGRtm,Smooth perturbation,clean,Group sparse sectors,layered,660,57,5.47420305,6.23896291,0.777621957,,,
+DGRtm,Smooth perturbation,noisy,Group sparse sectors,layered,410,32,13.2324783,3.17270569,0.422997904,,,
+DGRtm,Smooth perturbation,noisy,Group sparse sectors,layered,660,57,8.12583507,4.16826302,0.552200418,,,
+DGRtm,Transmission plus feedback,clean,Group sparse sectors,layered,410,32,2.44820916,4.99969621,0.721125672,,,
+DGRtm,Transmission plus feedback,clean,Group sparse sectors,layered,660,57,5.41007808,6.54804213,0.776944528,,,
+DGRtm,Transmission plus feedback,noisy,Group sparse sectors,layered,410,32,12.0153335,1.87120187,0.543064796,,,
+DGRtm,Transmission plus feedback,noisy,Group sparse sectors,layered,660,57,6.66883272,4.61356491,0.576822421,,,
+SPECFEM3D,Added path scatterers,clean,Group sparse sectors,layered,410,32,2.57857805,6.40760017,0.738751769,,,
+SPECFEM3D,Added path scatterers,clean,Group sparse sectors,layered,660,57,5.42563201,8.05473094,0.7905437,,,
+SPECFEM3D,Added path scatterers,noisy,Group sparse sectors,layered,410,32,13.4025233,3.20350787,0.430065397,,,
+SPECFEM3D,Added path scatterers,noisy,Group sparse sectors,layered,660,57,7.0309924,5.06051144,0.583210361,,,
+SPECFEM3D,Flat boundaries,clean,Group sparse sectors,layered,410,32,5.03246022,8.13054031,0.690068771,,,
+SPECFEM3D,Flat boundaries,clean,Group sparse sectors,layered,660,57,4.33416752,8.77837205,0.777971855,,,
+SPECFEM3D,Flat boundaries,noisy,Group sparse sectors,layered,410,32,10.5085853,4.02322948,0.543955567,,,
+SPECFEM3D,Flat boundaries,noisy,Group sparse sectors,layered,660,57,6.60071772,5.34447065,0.498930775,,,
+SPECFEM3D,Full crust,clean,Group sparse beam,layered,410,32,5.87275533,5.39501043,0.707519427,2.20381091,0.839449803,
+SPECFEM3D,Full crust,clean,Group sparse beam,layered,660,57,6.8223034,7.55600683,0.644081588,1.33513804,0.98453042,
+SPECFEM3D,Full crust,clean,Group sparse sectors,Layered intersection,410,32,3.55420781,4.33367064,0.58930841,2.18732128,0.846199528,
+SPECFEM3D,Full crust,clean,Group sparse sectors,Layered intersection,660,57,5.26076676,8.37677317,0.782787223,2.24597357,0.968716858,
+SPECFEM3D,Full crust,clean,Group sparse sectors,Offset-dependent correction,410,32,1.57328694,4.85754359,0.576864175,2.58163069,0.816311999,
+SPECFEM3D,Full crust,clean,Group sparse sectors,Offset-dependent correction,660,57,1.91600555,8.31669913,0.808697589,2.10605389,0.983153866,
+SPECFEM3D,Full crust,clean,Group sparse sectors,Specular correction,410,32,1.5858092,4.74726524,0.58809704,2.56843185,0.80680605,
+SPECFEM3D,Full crust,clean,Group sparse sectors,Specular correction,660,57,2.01770205,8.32934317,0.806062499,2.13537758,0.982821171,
+SPECFEM3D,Full crust,clean,Group sparse sectors,layered,410,32,3.55420781,4.33367064,0.58930841,2.18732128,0.846199528,
+SPECFEM3D,Full crust,clean,Group sparse sectors,layered,660,57,5.26074798,8.3693141,0.782787096,2.24597315,0.96871647,
+SPECFEM3D,Full crust,clean,Known source beam,layered,410,32,5.0762897,4.1069989,0.730469289,2.28910774,0.914556452,
+SPECFEM3D,Full crust,clean,Known source beam,layered,660,57,6.48187171,5.64346844,0.718265826,1.32435441,0.985113521,
+SPECFEM3D,Full crust,clean,Narrow group sparse sectors,layered,410,32,1.8721459,2.31442597,0.821463656,3.38079378,0.475623659,
+SPECFEM3D,Full crust,clean,Narrow group sparse sectors,layered,660,57,5.62324161,2.69436171,0.824922741,3.06102846,0.938416455,
+SPECFEM3D,Full crust,clean,SV beam,layered,410,32,4.54446253,2.38271003,0.737375512,2.48371933,0.922899956,
+SPECFEM3D,Full crust,clean,SV beam,layered,660,57,6.32624311,4.3426538,0.801271572,1.35732734,0.984222343,
+SPECFEM3D,Full crust,noisy,Group sparse beam,layered,410,32,11.4477035,3.36597766,0.574947376,15.4032409,0.13479669,11.3119881
+SPECFEM3D,Full crust,noisy,Group sparse beam,layered,660,57,8.82379127,5.19162236,0.470072737,8.7572138,0.396502428,9.47635475
+SPECFEM3D,Full crust,noisy,Group sparse sectors,Layered intersection,410,32,12.3213978,2.07326161,0.503300818,20.1973203,0.132480103,
+SPECFEM3D,Full crust,noisy,Group sparse sectors,Layered intersection,660,57,6.69074091,5.8414908,0.619462962,6.89647212,0.61371828,
+SPECFEM3D,Full crust,noisy,Group sparse sectors,Offset-dependent correction,410,32,11.7827246,2.7201767,0.508030271,20.1007658,0.131626942,
+SPECFEM3D,Full crust,noisy,Group sparse sectors,Offset-dependent correction,660,57,4.4623345,5.47519522,0.607483988,6.91085975,0.618156354,
+SPECFEM3D,Full crust,noisy,Group sparse sectors,Specular correction,410,32,11.7815519,2.53906601,0.510964835,20.2300898,0.133993691,
+SPECFEM3D,Full crust,noisy,Group sparse sectors,Specular correction,660,57,4.38762728,5.51546666,0.60943976,6.87639301,0.625494283,
+SPECFEM3D,Full crust,noisy,Group sparse sectors,layered,410,32,12.3213978,2.07326161,0.503300818,20.1973203,0.132480103,17.0576431
+SPECFEM3D,Full crust,noisy,Group sparse sectors,layered,660,57,6.69074822,5.83950127,0.619464113,6.89646327,0.613720017,7.16630329
+SPECFEM3D,Full crust,noisy,Known source beam,layered,410,32,8.54359926,2.95059448,0.471470209,12.6364856,0.0529996009,10.254469
+SPECFEM3D,Full crust,noisy,Known source beam,layered,660,57,9.26977279,4.28759382,0.488526281,11.1558798,0.518423327,10.3813234
+SPECFEM3D,Full crust,noisy,Narrow group sparse sectors,layered,410,32,9.70653422,0.931605574,0.532354336,15.8964149,0.00580038857,13.3395164
+SPECFEM3D,Full crust,noisy,Narrow group sparse sectors,layered,660,57,5.0619617,2.67624363,0.660556266,4.55747718,0.78776091,4.39365005
+SPECFEM3D,Full crust,noisy,SV beam,layered,410,32,7.57836902,2.30342654,0.563304609,11.2111593,0.0134289397,8.89047116
+SPECFEM3D,Full crust,noisy,SV beam,layered,660,57,8.04038421,3.93268896,0.580274126,9.74052118,0.510797075,10.1256686
+SPECFEM3D,Layered,clean,Group sparse sectors,layered,410,32,1.46029315,7.1812526,0.665878347,,,
+SPECFEM3D,Layered,clean,Group sparse sectors,layered,660,57,1.82775943,8.07893309,0.803676748,,,
+SPECFEM3D,Layered,noisy,Group sparse sectors,layered,410,32,13.0600717,3.59642217,0.410463521,,,
+SPECFEM3D,Layered,noisy,Group sparse sectors,layered,660,57,4.80014699,5.29466197,0.602560653,,,
+SPECFEM3D,Primary transmission,clean,Group sparse sectors,layered,410,32,2.47521025,6.67361606,0.725582951,,,
+SPECFEM3D,Primary transmission,clean,Group sparse sectors,layered,660,57,5.23648092,8.04306219,0.77967268,,,
+SPECFEM3D,Primary transmission,noisy,Group sparse sectors,layered,410,32,11.0855824,3.80884581,0.560811605,,,
+SPECFEM3D,Primary transmission,noisy,Group sparse sectors,layered,660,57,6.82794828,5.47646254,0.629054157,,,
+SPECFEM3D,Smooth perturbation,clean,Group sparse sectors,layered,410,32,2.46113604,6.46997479,0.732895976,,,
+SPECFEM3D,Smooth perturbation,clean,Group sparse sectors,layered,660,57,5.28869716,8.03792031,0.775105755,,,
+SPECFEM3D,Smooth perturbation,noisy,Group sparse sectors,layered,410,32,13.224182,3.3555685,0.436179868,,,
+SPECFEM3D,Smooth perturbation,noisy,Group sparse sectors,layered,660,57,6.88773011,5.07441425,0.592136441,,,
+SPECFEM3D,Transmission plus feedback,clean,Group sparse sectors,layered,410,32,2.89456252,5.25695652,0.711218994,,,
+SPECFEM3D,Transmission plus feedback,clean,Group sparse sectors,layered,660,57,5.4231335,8.14270892,0.764776885,,,
+SPECFEM3D,Transmission plus feedback,noisy,Group sparse sectors,layered,410,32,11.9069807,2.41407289,0.582801133,,,
+SPECFEM3D,Transmission plus feedback,noisy,Group sparse sectors,layered,660,57,6.68966663,5.57670678,0.616069161,,,

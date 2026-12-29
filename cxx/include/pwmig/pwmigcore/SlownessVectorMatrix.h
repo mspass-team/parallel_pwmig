@@ -22,7 +22,7 @@ public:
       of the somewhat odd use it is totally nonstandard in its
       behavior.   It does not build a complete object, but initializes
       a matrix of slowness vectors of size nrowxncol to all zeros.
-      The operator()method should be used to fill the matrix with
+      Use set_slowness to fill the matrix with
       actual data.   This was done because the entire purpose of this
       object is to divorce pwmigcore routines from global travel
       time calculators.   This was a maintenance issue choice
@@ -47,7 +47,9 @@ public:
     {
         return ncol;
     };
-    /*! \brief overloaded subscript operator.
+    /*! \brief Return a copy of the slowness vector at a grid index.
+
+      Use set_slowness to update the stored value.
 
       \param i is row index (C order)
       \param j is col index (C order)
@@ -59,12 +61,11 @@ public:
     /*! \brief Putter to set the slowness vector at specified grid index.
 
     This was added for the mspass version to allow the use of taup calculators
-    in python (specifically obpsy's implementation) to set the slowness vectors
+    in python (specifically ObsPy's implementation) to set the slowness vectors
     by grid index.  It throws a MsPASSError exception if the index is out of
     range.
 
-    \param u slowness vector to set for i and j index   (i.e. this is the value
-      stored at [i[j]])
+    \param u slowness vector to store at (i, j)
     \param i first array index of grid
     \param j second array index of grid
     */

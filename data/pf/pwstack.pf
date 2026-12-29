@@ -37,3 +37,11 @@ pseudostation_grid_name	ak135
 stack_time_end	120.0
 stack_time_start	0.0
 stack_count_cutoff 5
+
+# Set the frequency-band limits in Hz to the analyzed RF passband before enabling.
+use_residual_psf_weighting false
+# residual_psf_min_frequency_hz
+# residual_psf_max_frequency_hz
+residual_psf_weight_floor 0.05
+# Positive damping opts into signed decomposition on a constant aperture.
+station_plane_damping 0.0

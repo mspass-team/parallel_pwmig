@@ -6,7 +6,7 @@ Created on Mon Jan 19 05:47:47 2026
 @author: pavlis
 """
 import numpy as np
-import scipy
+from scipy.stats import median_abs_deviation
 from pwmigpy.ccore.gclgrid import (
     GCLgrid3d,
     GCLvectorfield3d,
@@ -278,162 +278,96 @@ def azimuth_weights(db, tcidlist, power=0.5, floor=0.05) -> np.ndarray:
     return weights
 
 
-def normalize_by_solid_angle(imagevolume, cutoff) -> tuple:
+def normalize_by_solid_angle(imagevolume, cutoff):
+    """Return signed 3-C amplitudes and the masked inverse local exposure.
+
+    Channel 3 always sets the geometric aperture cutoff. Matched fields
+    carry the actual beam integration weight in channel 5.
     """
-    The raw outputs of pwmig needs to be normalized by the range of
-    scattering angles covered in each cell.   That is essential or the
-    data from different events will not be balanced nor represent anything
-    close to true relative (within the 3d volume that is) amplitudes.
-    The solid angle sum is accumulated in each GCLvectorfield3d as component
-    3 of the vector in each cell.   We normalize each cell by 1/solid angle.
-    The "cutoff" argument, however, sets the smallest solid angle allowed.
-    cells with limited azimuthal coverage (small solid angle coverage)
-    will give misleading results and experience has shown discarding data
-    from the stack when the coverage is too low improves the results.
-
-    This function exploits a more obscure by very useful feature of numpy
-    called masked arrays.   We apply cutoff by using the `masked_less`
-    function in numpy.ma.   That allows this function to be vectorized
-    and the normalizations step becomes a remarkably short, albeit
-    obscure application of the : operator and subarrays.
-
-    :param imagevolume:  4 dimensional number array extracted from an
-       individual output from migrate_event.
-    :param cutoff:  solid angle cutoff for zeroing cells (see above)
-
-    :return:  tuple with 0 containing the normalized content of imagevolume
-    with the vector size reduced from 5 to 3.   component 1 is a
-    numpy masked array of the weights (1/sum(omega)) values for each
-    cell.  The masked array has masked cells (less than cutoff value for
-    omega) zeroed.  Corresponding cells have the vectors in that cell
-    zeroed on the return in component 0.
-    """
-    image = imagevolume[:, :, :, 0:3].copy()
-    omega = imagevolume[:, :, :, 3].copy()
-    # TODO:  something in pwmig is causing NaNs in output - we need to fix that
-    # this is a workaround until that is resolved
-    # debugging shows that if one of the 3 components is NaN they all are so use this construct
-    imgmask = np.isnan(image[:, :, :, 0])
-    image = np.nan_to_num(image)
-    # not component 4 of each data vector contains the sume of grt weights
-    # they are applied to each 3c vector in the C++ PWMIGfielddata.accumulate
-    # method   domega is also applied there but the sum of the grt weights is
-    # not useful while sum of omegas is the focus of this function.
-    [N1, N2, N3, N4] = imagevolume.shape
-    omega_inv = np.ma.masked_less(omega, cutoff)
-    # combine with above mask - works as mask is a logical array
-    combined_mask = omega_inv.mask | imgmask
-    omega_inv.mask = combined_mask  # if this works this should be shortened
-    omega_inv = 1.0 / omega_inv  # safely computes 1/sum(omega) values
-    # this returns a regular array with the masked values set to 0
-    # helpful to assure null data cells are returned as zeros
-    # note teh mask of omega_inv provides unambiguous null definition
-    scaling_matrix = omega_inv.filled(0.0)
-    # now apply scaling_matrix - works because zeroed masked values
-    # range is 0,1,2 because image extracts only teh 3c vector data
-    for k in range(3):
-        image[:, :, :, k] = image[:, :, :, k] * scaling_matrix
-    return image, omega_inv
+    if imagevolume.ndim != 4 or imagevolume.shape[-1] not in (5, 6):
+        raise ValueError("Migrated images must have five or six components")
+    omega = imagevolume[..., 3]
+    denominator = imagevolume[..., 5] if imagevolume.shape[-1] == 6 else omega
+    data = imagevolume[..., :3]
+    valid = (
+        np.isfinite(omega)
+        & (omega > 0)
+        & (omega >= cutoff)
+        & np.isfinite(denominator)
+        & (denominator > 0)
+        & np.isfinite(data).all(axis=-1)
+    )
+    inverse = np.divide(1.0, denominator, out=np.zeros(omega.shape), where=valid)
+    image = np.divide(
+        data, denominator[..., None], out=np.zeros(data.shape), where=valid[..., None]
+    )
+    return image, np.ma.array(inverse, mask=~valid)
 
 
-def stack_data(imagelist, cutoff, clip_level, weights=None, verbose=False):
-    """
-    Stacks data with optional weights in imagelist.
-
-    Generic algorithm used by all current methods implemented in
-    gridstacker.  All current methods are some weighted average.
-    (Note a "average" uses weights of 1 for all inputs).
-
-    :param imagelist:  list of 4d numpy arrays extracted from GCLVectorField3d
-       objects that are to be stacked.
-    :param cutoff:   solid_angle_cutoff value from parameter file used to
-       excude data from edges.  See User Manual for details.
-    :param clip_level:  relative clip level aookued to remove unreasonable
-      values of all input grids.  Level is relative to the MAD of
-      all samples in each input grid.
-    :param weights:   vector of floating point numbers assumed to be
-      the same length as that of len(imagelist).  imagegrid[i] is
-      multiplied by weight[i] for weighted stacks.  If None, which is
-      the default, assume all weights are 1.  i.e. None is used for
-      a normal average.
-    :param verbose:  boolean that when True (default is False) causes
-      some potentially useful diagnostic messages to be printed.
-    """
-    # if weights are used make sure it is the same length as imagelist
-    if weights is not None:
-        weighted_stack = True
-        if len(imagelist) != len(weights):
-            message = "stack_data:  received a weight array of length={}\n".format(
-                len(weights)
-            )
-            message += "Does not match length of array of image volumes={}".format(
-                len(imagelist)
-            )
-            raise RuntimeError(message)
-    else:
-        weighted_stack = False
-
-    [N1, N2, N3, NV] = imagelist[0].shape
-    sum_images = np.zeros(shape=[N1, N2, N3, 3])
-    sumwts = np.zeros(shape=[N1, N2, N3])
-    if verbose:
-        print("Image volume number of components=", N1 * N2 * N3 * NV)
-    for i in range(len(imagelist)):
-        nancount = np.isnan(imagelist[i]).sum()
-        if verbose and nancount > 0:
-            print(f"Image number {i} has {nancount} NaN values")
-            for k in range(NV):
-                x = imagelist[i][:, :, :, k]
-                c = np.isnan(x).sum()
-                print(f"Number of NaNs in component {k}={c}")
-        img, omega_inv = normalize_by_solid_angle(imagelist[i], cutoff)
+def _stack_images(images, cutoff, clip_level, recipes, verbose):
+    """Read each event once and share its normalization across all recipes."""
+    shape = None
+    for i, field in enumerate(images):
+        if shape is not None and field.shape != shape:
+            raise ValueError("Migrated images must match in size and component count")
+        image, inverse = normalize_by_solid_angle(field, cutoff)
+        if shape is None:
+            shape = field.shape
+            stacks = {
+                name: (np.zeros(image.shape), np.zeros(inverse.shape))
+                for name in recipes
+            }
+        valid = ~inverse.mask
         if verbose:
-            nmasked = omega_inv.mask.sum()
-            mask_fraction = nmasked / img.size
-            print(
-                f"Fraction of image number {i} masked in nbormalize_by_solid_angle function={mask_fraction}"
+            print(f"Image {i}: masked fraction {inverse.mask.mean():.3f}")
+        if not valid.any():
+            continue
+        if np.isfinite(clip_level):
+            scale = np.mean(
+                [median_abs_deviation(image[..., k][valid]) for k in range(3)]
             )
+            # Sparse or constant fields can have zero MAD despite real signal.
+            if scale > 0:
+                limit = clip_level * scale
+                np.clip(image, -limit, limit, out=image)
+        for name, weights in recipes.items():
+            numerator, exposure = stacks[name]
+            weight = valid
+            if name == "illumination":
+                denominator = field[..., 5] if shape[-1] == 6 else field[..., 3]
+                weight = np.where(valid, denominator, 0.0)
+            if weights is not None:
+                weight = weight * weights[i]
+            if weights is None and name != "illumination":
+                numerator += image
+            else:
+                numerator += image * weight[..., None]
+            exposure += weight
+    if shape is None:
+        raise ValueError("stack_data requires at least one migrated image")
+    for name, (image, exposure) in stacks.items():
+        live = exposure != 0
+        np.divide(image, exposure[..., None], out=image, where=live[..., None])
+        image[~live] = 0
+        stacks[name] = image, np.ma.array(exposure, mask=~live)
+    return stacks
 
-        # form a matrix of 1s where the data are valid and 0s where not
-        # note normalize_by_solid angle already sets invalid values of
-        # omega_inv to 0.   Here we only need to change all valid values
-        # to 1 - very obscure syntax with the python not operator on the mask
-        wtmatrix = (~omega_inv.mask).astype(float)
-        # simple way to apply a weight to all values is to scale wtmagtrix
-        if weighted_stack:
-            img *= weights[i]
-            wtmatrix *= weights[i]
-        madlist = list()
-        madavg = 0.0
-        for k in range(3):
-            # make a regular array with NaNs in mask to allow computing mad correctly
-            dtmp = np.ma.masked_array(img[:, :, :, k], mask=omega_inv.mask)
-            dtmp = dtmp.filled(np.nan)
-            nancount = np.isnan(dtmp).sum()
-            dtmp = dtmp.flatten()
-            nancount = np.isnan(dtmp).sum()
-            mad = scipy.stats.median_abs_deviation(dtmp, nan_policy="omit")
-            madlist.append(mad)
-            madavg += mad
-        madavg /= 3.0
-        clip_value = clip_level * madavg
-        if verbose:
-            print(f"Clipping image {i} at level={clip_level}")
-        img = np.clip(img, -clip_value, clip_value)
-        sum_images += img
-        sumwts += wtmatrix
-    # normally testing for zero like this would be problematic but it
-    # will not because invalid data are always created as sums of zeros
-    # that always yield float zeros
-    sumwt_masked = np.ma.masked_equal(sumwts, 0.0)
-    # nsmall=(sumwt_masked<0.1).sum()
-    for k in range(3):
-        # This construct is needed because the / operator on numpy
-        # arrays ignores a mask.   The parenthesis exploit the fact the mask
-        # is retained so when the filled method is applied to the result it
-        # zeros all masked values defined by sumwt_masked in lhs
-        sum_images[:, :, :, k] = (sum_images[:, :, :, k] / sumwt_masked).filled(0.0)
-    return sum_images, sumwt_masked
+
+def stack_data(
+    imagelist, cutoff, clip_level, weights=None, verbose=False, *, illumination=False
+):
+    """Stack co-registered migrated grids, returning the image and masked weights.
+
+    By default each live event has unit weight. With illumination=True,
+    weight each normalized voxel by its local beam integration denominator.
+    Optional scalar event weights multiply both numerator and denominator.
+    Clipping is in event amplitude units before weighting. Use np.inf to
+    disable clipping.
+    """
+    if weights is not None and len(imagelist) != len(weights):
+        raise RuntimeError("stack_data: one weight is required per image")
+    name = "illumination" if illumination else "average"
+    return _stack_images(imagelist, cutoff, clip_level, {name: weights}, verbose)[name]
 
 
 def apply_mask(imagedata, masker, nullvalue=0.0):
@@ -494,18 +428,12 @@ def save_results(db, mastergrid, stack, sumwt, control, nametag_base, algorithm)
     gclstack = GCLvectorfield3d(mastergrid, 3)
     gclstack.name = nametag_base + "_" + algorithm
     stack = apply_mask(stack, sumwt)
-    # calling the filled method to zero undefined values.
-    # TODO:  probably should save the mask. For now it could be extracted from
-    # the weight array saved below if it is
     gclstack = load_numpy_data(gclstack, stack)
     GCLdbsave(db, gclstack, dir=control.dir)
     if control.save_weight_data:
         gclsumwt = GCLscalarfield3d(mastergrid)
-        # note since weights are alwasy >= 0 setting undefined values negative
-        # could be used to defined masked values.
-        # TODO:   not implemented.  Needs design for how to interact with
-        # paraview
-        gclsumwt = load_numpy_data(gclsumwt, sumwt.data.filled(-1.0))
+        # Reserve -1 for cells with no valid illumination.
+        gclsumwt = load_numpy_data(gclsumwt, sumwt.filled(-1.0))
         gclsumwt.name = nametag_base + "_sumwt_" + algorithm
         GCLdbsave(db, gclsumwt, dir=control.dir)
 
@@ -522,49 +450,14 @@ def gridstacker(
     """
     Driver function to do the stack phase of prestack migration with pwmig.
 
-    pwmig is a "prestack migration method", which means it migrates data
-    from individual (pseudo)events first and then stacks the migrated
-    3d images.  This function does the final stacking part of the
-    algorithm with multiple choices for the how to do that stacking.
-    The current implementation supports three stacking recipes defined
-    by the "methods" argument:
-        1. The "average" method is a straight summation with all inputs
-           getting an equal weight.
-        2. The "azimuth_weighting" aims to reduce illumination artifacts from
-           unbalanced inputs a limited azimuth range.   It is similar in
-           concept to the approach used in the original papers on pwmig
-           by Poppeliers and Pavlis.  It also can be viewed as a
-           giving higher weight to azimuths with larger numbers of
-           events.   See the User Manual for more details.
-        3. The "bin_weighting" algorithm adds more granularity to
-           the weighting.   It should be thought of as a pure signal-to-noise
-           weighting method where each image in the stack is scaled by a
-           power law loss function scaled by the number of events in each
-           telecluster grid cell.   The default is sqrt(N) weighting
-           that is theoretically correct for Gaussian noise.
-    All method except "average" should be treated as experimental.
-    All the published work to date other than that in the original
-    Poppeliers and Pavlis paper used the equivalent of "average".
-
-    All stacks use an important normalization.   That is the imaging
-    algorithm in pwstack is the so called "generalized Radon transform"
-    inverse.  Although the implementation makes it far from obvious, the
-    scattering potential at each image point is computed from an integration
-    formula.  That formula includes a d_omega term where omega is a solid
-    angle.  All the stacking methods applied by this function first normalize
-    each image point by the solid angle range (sum of d_omega values).
-    That is done with one important implementation detail.   That is,
-    experience from previous work showed it was important to not include
-    image cells that had limited viewing angles meaning cells where the
-    total solid angle was below a threshold.  That limit is set
-    with the parameter file.  See the User Manual for details.
-
-    This function currently is not set up to run in parallel but attempts to
-    load all image volumes it is to stack into memory.   With current generation
-    HPC hardware that model is feasible, but future developments may
-    profit from the use of dask arrays to distibute the individual images
-    across multiple compute nodes.   That currently, however, does
-    not seem to be essential when 256G memory nodes are considered routine,
+    Stream co-registered event volumes through all requested methods.
+    The default methods are equal event averaging, azimuth weighting and
+    source bin weighting. The opt-in "illumination" method pools angular
+    integrals across events. For signed numerators N and local integration
+    weights D it returns sum(N)/sum(D) when clipping is inactive. This
+    favors well-sampled voxels and can favor densely sampled directions.
+    It requires no telecluster metadata. The saved weight is sum(D).
+    All methods reject cells below the solid angle cutoff before stacking.
 
     :param doclist_or_cursor: list of python dictionaries used to define the grids
       to be stacked.  The recommended use is to pass this arg as a list of
@@ -574,7 +467,7 @@ def gridstacker(
       use of a list instead of cursor is wise to reduce the chances of
       a cursor timeout.  A list is preferred to a cursor as the function
       may hold the cursor unnecessarily tying up a MongoDB server connection.
-    :param dbname_or_handle: instance of mspasspy.db.Database with
+    :param db: instance of mspasspy.db.Database with
       pwmig data stored in the GCLfield collection.   Note this function
       is currently serial so we use the regular client.
     :param control:  instance of gridstacker_control defined in this module.
@@ -583,15 +476,12 @@ def gridstacker(
       attempt to construct this data structure (object) from the pf
       file defined by pfname.
     :param methods:  list of keywords defining which algorithm(s) to run.
-      Currently one or more of the following:  "average", "azimuth_weighting",
-      or "bin_weighting".   Default is all three which means all three will
-      be computed and saved.  Can be as short as one but function will
-      silently do nothing if the list is empty.  Invalid keywords will
-      cause a warning to be printed but it will not raise an exception.
+      Choose from "average", "azimuth_weighting", "bin_weighting" and
+      "illumination". Unknown names are skipped with a warning.
     :param output_base_name:   is used as a prefix for the name tag
       generated for the outputs.  That is, it is the prefix for the name
       atribute of the GCLfield objects holding the stack and (optionally)
-      the scalar sum of omega coverage result.
+      the scalar sum of the selected weights.
     :param pfname:  file name of "pf-file" containing control parameters
       to drive this function.   Contents are loaded into a
       gridstacker_control object defined at the top of this module.
@@ -600,88 +490,51 @@ def gridstacker(
     """
     if control is None:
         control = gridstacker_control(pfname)
-    if len(methods) == 1 and "average" in methods:
-        require_weights = False
-    else:
-        require_weights = True
-    # large memory model - may want to convert to dask array to reduce memory footprint
-    count = 0
-    arraylist = list()
-    if require_weights:
-        xref = list()
-    for doc in doclist_or_cursor:
-        if require_weights:
-            if "telecluster_id" in doc:
-                xref.append(doc["telecluster_id"])
-            else:
-                message = "gridstacker:  document number {} retrieved from GCLfielddata collection is missing required key='telecluster_id'\n".format(
-                    count
-                )
-                message += "That key is required for azimuthal or binned weighting pwmig/pwstack. "
-                raise ValueError(message)
-        if verbose:
-            print("Loadig grid with name=", doc["name"])
-        fdata = GCLdbread(db, doc)
-        data_array = extract_data_array(fdata)
-        if verbose:
-            print("Largest value in array=", np.max(data_array))
-        if count == 0:
-            mastergrid = GCLgrid3d(fdata)
+    recipes = {}
+    for name in methods:
+        if name in ("average", "illumination", "azimuth_weighting", "bin_weighting"):
+            recipes[name] = None
         else:
-            if (
-                (fdata.n1 != mastergrid.n1)
-                or fdata.n2 != (mastergrid.n2)
-                or (fdata.n3 != mastergrid.n3)
-            ):
-                message = "Size mismatch of inputs from doclist - check query that generated list and try again"
-                raise RuntimeError(message)
-        arraylist.append(data_array)
-        if verbose:
-            print(f"{count} grids loaded")
-            report_memory_use()
-        count += 1
-    if require_weights:
-        if "azimuth_weighting" in methods:
-            azwts = azimuth_weights(db, xref, control.azwt_power, control.azwt_floor)
-            if verbose:
-                print("using azimuth weighting method")
-                report_counts(db)
-                print("azimuth_index weight")
-                for i in range(len(azwts)):
-                    print(i, azwts[i])
-        if "bin_weighting" in methods:
-            binwts = source_cell_weights(
+            print("Unsupported key specified for method arg=", name)
+    if not recipes:
+        return
+    docs = list(doclist_or_cursor)
+    if not docs:
+        raise ValueError("gridstacker requires at least one migrated image")
+    if "azimuth_weighting" in recipes or "bin_weighting" in recipes:
+        for i, doc in enumerate(docs):
+            if "telecluster_id" not in doc:
+                raise ValueError(f"gridstacker: document {i} is missing telecluster_id")
+        xref = [doc["telecluster_id"] for doc in docs]
+        if "azimuth_weighting" in recipes:
+            recipes["azimuth_weighting"] = azimuth_weights(
+                db, xref, control.azwt_power, control.azwt_floor
+            )
+        if "bin_weighting" in recipes:
+            recipes["bin_weighting"] = source_cell_weights(
                 db, xref, control.binwt_power, control.binwt_floor
             )
-            if verbose:
-                i = 0
-                print("telecluster_id weight")
-                for tcid in xref:  # xref is a dict keyed by telecluster_id
-                    print(tcid, binwts[i])
-                    i += 1
-    for alg in methods:
-        if verbose:
-            print("Computing stack with algorithm=", alg)
-        match alg:
-            case "average":
-                stack, sumwt = stack_data(
-                    arraylist, control.solid_angle_cutoff, control.clip_level
-                )
-            case "azimuth_weighting":
-                stack, sumwt = stack_data(
-                    arraylist, control.solid_angle_cutoff, control.clip_level, azwts
-                )
-            case "bin_weighting":
-                stack, sumwt = stack_data(
-                    arraylist, control.solid_angle_cutoff, control.clip_level, binwts
-                )
-            case _:
-                print("Unsupported key specified for method arg=", alg)
-                print("See docstring for allowed options")
-                print("Nonfatal - trying any remaining values for methods list")
-                continue
-        print("Finished stacking with method=", alg)
-        number_masked = sumwt.mask.sum()
-        masked_fraction = number_masked / stack.size
-        print("Fraction of cells set null=", masked_fraction)
-        save_results(db, mastergrid, stack, sumwt, control, output_base_name, alg)
+
+    mastergrid = None
+
+    def images():
+        nonlocal mastergrid
+        weighting_mode = None
+        for doc in docs:
+            mode = doc.get("pwmig_weighting_mode")
+            if mode is not None:
+                if weighting_mode is not None and mode != weighting_mode:
+                    raise ValueError("Cannot stack migrated images with different weighting modes")
+                weighting_mode = mode
+            field = GCLdbread(db, doc)
+            if mastergrid is None:
+                mastergrid = GCLgrid3d(field)
+            elif not mastergrid.same_coordinates(field):
+                raise ValueError("Cannot stack migrated images with different grid coordinates")
+            yield extract_data_array(field)
+
+    stacks = _stack_images(
+        images(), control.solid_angle_cutoff, control.clip_level, recipes, verbose
+    )
+    for name, (stack, sumwt) in stacks.items():
+        save_results(db, mastergrid, stack, sumwt, control, output_base_name, name)

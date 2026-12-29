@@ -1,21 +1,20 @@
 import math
 import dask
 from mspasspy.ccore.utility import AntelopePf, Metadata, MsPASSError, ErrorSeverity
-from mspasspy.ccore.seismic import SlownessVector
+from mspasspy.ccore.seismic import SeismogramEnsemble, SlownessVector
 from obspy.taup import TauPyModel
 from obspy.geodetics import gps2dist_azimuth, kilometers2degrees
 
-from pwmigpy.ccore.gclgrid import GCLvectorfield3d, PWMIGfielddata
+from pwmigpy.ccore.gclgrid import GCLvectorfield3d
 
 from pwmigpy.ccore.pwmigcore import (
     SlownessVectorMatrix,
-    Build_GCLraygrid,
     ComputeIncidentWaveRaygrid,
-    migrate_one_seismogram,
+    migrate_component,
 )
 from pwmigpy.db.database import GCLdbread, vmod1d_dbread_by_name, GCLdbread_by_name
 
-# from pwmigpy.ccore.seispp import VelocityModel_1d
+from pwmigpy.pwmig._stack_mode import copy_weighting_controls, weighting_mode
 
 
 def _print_default_used_message(key, defval):
@@ -41,6 +40,7 @@ def _build_control_metadata(control):
 
     """
     result = Metadata()
+    copy_weighting_controls(control, result)
     if control.is_defined("use_3d_velocity_model"):
         use_3d_vmodel = control.get_bool("use_3d_velocity_model")
     else:
@@ -157,25 +157,6 @@ def query_by_id(gridid, db, source_id, collection="wf_Seismogram"):
     return collection.find(query)
 
 
-# @dask.delayed
-def _set_incident_slowness_metadata(d, svm):
-    """
-    Internal function used in map to set metadata fields in
-    mspass Seismogram, d, from incident wave slowness data stored in
-    the SlownessVectorMatrix object svm.
-
-    """
-    i = d["ix1"]
-    j = d["ix2"]
-    # not sure this is in the bindings but idea is to fetch a SlownessVector for i,j
-    slowness = svm.get_slowness(i, j)
-    # Warning:  these keys must be consistent with C++ function migrate_one_seismogram
-    # corresponding get
-    d["ux0"] = slowness.ux
-    d["uy0"] = slowness.uy
-    return d
-
-
 def _add_fieldata(f1, f2):
     """
     Applies += operator and returns f1+f2.  If geometries of f1 and f2
@@ -203,37 +184,13 @@ def _migrate_component(cursor, db, parent, TPfield, VPsvm, Us3d, Vp1d, Vs1d, con
 
     """
 
-    zmax = control.get_double("maximum_depth")
-    tmax = control.get_double("maximum_time_lag")
-    dt = control.get_double("data_sample_interval")
-
-    # old pwmig had a relic calculation of a variable ustack and deltaslow here
-    # Replacing it here with slowness vectors for each grid point in the
-    # function called in the fold operation below.  Note deltaslow is
-    # invariant anyway and can be extracted from the metadata of each Seismogram
-    # also skipping coherence grid stuff as that was found earlier to not be
-    # worth the extra compute time and it would be better done in his framework
-    # as an indepndent processing step
-    VPVSmax = 2.0  # Intentionally large as this is just used to avoid infinite loops where used
-    # This sigature of this function has changed from old pwmig - depricated
-    # consant u mode
-    raygrid = Build_GCLraygrid(parent, VPsvm, Vs1d, zmax, VPVSmax * tmax, dt * VPVSmax)
-    pwdgrid = PWMIGfielddata(raygrid)
+    ensemble = SeismogramEnsemble()
     for doc in cursor:
-        # seis = dask.delayed(db.read_data)(doc)
-        # print("DEBUG:  working on wfid=",doc['_id'])
-        seis = db.read_data(doc, collection="wf_Seismogram")
-        # This functions is defined above as delayed with a decorator
-        seis = _set_incident_slowness_metadata(seis, VPsvm)
-        migseis = migrate_one_seismogram(
-            seis, parent, raygrid, TPfield, Us3d, Vp1d, Vs1d, control
-        )
-        # migseis = dask.delayed(migrate_one_seismogram)\
-        #              (seis,parent,raygrid,TPfield,Us3d,Vp1d,Vs1d,control)
-        pwdgrid.accumulate(migseis)
-
-    # pwdgrid = dask.compute(*pwdgrid)
-    return pwdgrid
+        ensemble.member.append(db.read_data(doc, collection="wf_Seismogram"))
+    ensemble.set_live()
+    return migrate_component(
+        ensemble, parent, TPfield, VPsvm, Us3d, Vp1d, Vs1d, control
+    )
 
 
 def pwmig_verify(
@@ -316,7 +273,8 @@ def migrate_event(db, source_id, pf, collection="GCLfielddata"):
     # is only used in this function
     imgname = pf.get_string("stack_grid_name")
     imggrid = GCLdbread_by_name(db, imgname, object_type="pwmig::gclgrid::GCLgrid3d")
-    migrated_image = GCLvectorfield3d(imggrid, 5)
+    matched = weighting_mode(control) != "solid_angle"
+    migrated_image = GCLvectorfield3d(imggrid, 6 if matched else 5)
     del imggrid
     migrated_image.zero()
 

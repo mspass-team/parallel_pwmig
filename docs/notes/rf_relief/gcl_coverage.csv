@@ -1,0 +1,28 @@
+scope,window,epoch,panels,total_nodes,negative_nodes,positive_nodes,extrapolated_stencil_nodes,unsafe_clock_stencil_nodes,valid_nodes
+Great Lakes,whole_grid,previous_remap,8,376200,20701,207661,175117,875,53160
+Great Lakes,whole_grid,bounded_remap,8,376200,0,198434,0,542,197892
+Great Lakes,whole_grid,verified_p_and_image,8,376200,0,198424,0,545,197879
+Great Lakes,410,previous_remap,8,79800,4723,44650,37246,0,12127
+Great Lakes,410,bounded_remap,8,79800,0,42999,0,0,42999
+Great Lakes,410,verified_p_and_image,8,79800,0,42999,0,0,42999
+Great Lakes,660,previous_remap,8,79800,3894,46600,41424,0,9070
+Great Lakes,660,bounded_remap,8,79800,0,45194,0,0,45194
+Great Lakes,660,verified_p_and_image,8,79800,0,45194,0,0,45194
+Southeast,whole_grid,previous_remap,8,376200,20234,195020,164447,0,50807
+Southeast,whole_grid,bounded_remap,8,376200,0,192263,0,0,192263
+Southeast,whole_grid,verified_p_and_image,8,376200,0,192263,0,0,192263
+Southeast,410,previous_remap,8,79800,4621,41340,34272,0,11689
+Southeast,410,bounded_remap,8,79800,0,41050,0,0,41050
+Southeast,410,verified_p_and_image,8,79800,0,41050,0,0,41050
+Southeast,660,previous_remap,8,79800,4197,44688,39776,0,9109
+Southeast,660,bounded_remap,8,79800,0,44680,0,0,44680
+Southeast,660,verified_p_and_image,8,79800,0,44680,0,0,44680
+Both regions,whole_grid,previous_remap,16,752400,40935,402681,339564,875,103967
+Both regions,whole_grid,bounded_remap,16,752400,0,390697,0,542,390155
+Both regions,whole_grid,verified_p_and_image,16,752400,0,390687,0,545,390142
+Both regions,410,previous_remap,16,159600,9344,85990,71518,0,23816
+Both regions,410,bounded_remap,16,159600,0,84049,0,0,84049
+Both regions,410,verified_p_and_image,16,159600,0,84049,0,0,84049
+Both regions,660,previous_remap,16,159600,8091,91288,81200,0,18179
+Both regions,660,bounded_remap,16,159600,0,89874,0,0,89874
+Both regions,660,verified_p_and_image,16,159600,0,89874,0,0,89874
