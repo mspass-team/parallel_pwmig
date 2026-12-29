@@ -405,10 +405,10 @@ The selector used ±40 km in depth and the original half-strength detail.
 
 | Noisy input | Peak RMS (km) | Signed gain |
 | --- | --- | --- |
-| Matched beam | 9.87 / 7.58 | 0.112 / 0.374 |
-| Add station detail | 9.75 / 7.47 | 0.238 / 0.543 |
-| Select with other sectors | 9.87 / 7.57 | 0.113 / 0.375 |
-| Pre-P receiver precision alone | 8.68 / 7.69 | 0.187 / 0.220 |
+| Matched beam | 9.867 / 7.575 | 0.112 / 0.374 |
+| Add station detail | 9.747 / 7.467 | 0.238 / 0.543 |
+| Select with other sectors | 9.867 / 7.574 | 0.113 / 0.375 |
+| Pre-P receiver precision alone | 8.680 / 7.687 | 0.187 / 0.220 |
 
 Without added noise, the selector raised signed gain from 0.144 / 0.309
 to 0.330 / 0.512. With noise only four directions retained nonzero
