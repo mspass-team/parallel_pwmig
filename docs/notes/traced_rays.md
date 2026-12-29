@@ -261,6 +261,68 @@ the separate four-direction benchmark. Retain 105 km for that acquisition
 and noise level. The 60 and 140 km trials could not retain all accepted
 beams. No universal optimum follows from these trials.
 
+### What the 300 km aperture removes
+
+The earlier 0.69 d410 response was a raw velocity timing estimate.
+The corresponding individual SV RF peak measurement gave 0.90. They
+are different observables. Neither is a direct estimate of imaging loss.
+
+For a paired test, keep the native 105 km Gaussian aperture geometry,
+205 km cutoff, moveout, nine residual slownesses and migration grid.
+In the nearest control only the largest-weight station contributes,
+renormalized to unit mass. At d410, across 40 common columns, the
+signed gain changed from 0.407 to 0.197 (DGRtm) and 0.363 to 0.203
+(SPECFEM3D) when the original averaging was restored. On the smaller
+26-column intersection with the zero-residual branch the average gains
+over solvers were:
+
+| Aperture | Zero residual only | All nine |
+| --- | ---: | ---: |
+| Nearest receiver | 0.336 | 0.343 |
+| Gaussian | −0.007 | 0.199 |
+
+The two effects interact. Nonzero residuals carry information that
+the central average loses. A single percentage allocation of loss to
+beamforming and migration would depend on the order of the controls.
+
+### Experimental station residual
+
+Use only for calibrated constant-aperture RFs. For row-normalized
+zero-residual aperture A and direct station profiles X, the correction
+uses X minus the normalized backprojection of AX. Apply the identical
+operator to pre-P noise. The fraction of residual power above the noise
+level scales the correction. A sparse footprint deposits the residual at
+the conversion points before returning the matched event image.
+
+Pass `station_detail=dict(aperture=A, profiles=X, pre_p=noise,
+footprint=G, gain=g, fraction=0.5)` to in-memory `migrate_event`.
+Use the actual station order and active support from pwstack. Each row
+of G addresses one native output voxel and columns address flattened
+station-by-depth samples. Use the same units and depth order for station
+profiles and modeled beam response. The signed gain g maps SV profiles
+into the normalized radial convention. No correction is added outside
+the illuminated beam grid. Leave this option unset for production.
+
+The test used direct layered SV times and a 45 km Gaussian deposition
+truncated at 135 km. Gain came from a scalar fit of the central migrated
+ray to the corresponding averaged profiles, without interface picks.
+The pre-P window was −30 to −5 s. The comparison required support for
+both directions, with 14 d410 and 29 d660 columns. Source-disjoint
+USArray noise was added before P picking and group-sparse estimation.
+The flat and rough picks used opposite noise draws. Mean relief RMS
+in km across the two solvers and both draw assignments follows.
+
+| Depth and input | Direct stations | Matched beams | With residual |
+| --- | ---: | ---: | ---: |
+| 410 clean | 4.60 | 4.98 | 3.97 |
+| 410 noisy | 20.87 | 19.85 | 20.48 |
+| 660 clean | 4.18 | 4.54 | 3.28 |
+| 660 noisy | 15.96 | 12.19 | 11.53 |
+
+The clean d410 signed gain rose from 0.19 to 0.60. With noise the
+between-direction peak disagreement increased from 18.89 to 20.67 km.
+Higher pooled gain does not establish independent spatial resolution.
+
 ## Split shear modes on a common S ray
 
 For weak anisotropy with known shear polarizations, supply two modal

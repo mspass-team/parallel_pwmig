@@ -411,3 +411,48 @@ def separate_directional_paths(numerators, exposures, rotations, *, damping, ste
         direction += residual
         power = updated
     return average(n - w * predict(path)), path, total
+
+
+def station_residual_image(aperture, profiles, pre_p, footprint, *, gain, fraction):
+    """Project the station detail lost to a constant plane-wave aperture.
+
+    Supply zero-residual beam weights (beams by stations), signed station
+    profiles (stations by depth), and pre-P noise in the same amplitude
+    units (stations by time). The sparse footprint maps C-order flattened
+    station-depth samples to output voxels, one row per voxel. Gain converts
+    station to normalized beam units. Return a flat correction and the
+    estimated fraction of residual power above the pre-P level.
+    """
+    from scipy.sparse import csr_matrix
+
+    a, g = (csr_matrix(v, dtype=float) for v in (aperture, footprint))
+    x, noise = (np.asarray(v, dtype=float) for v in (profiles, pre_p))
+    if (
+        x.ndim != 2 or noise.ndim != 2 or not x.size or not noise.size
+        or x.shape[0] != noise.shape[0] or a.shape[1] != x.shape[0]
+        or g.shape[1] != x.size or not a.shape[0] or not g.shape[0]
+        or not all(np.isfinite(v).all() for v in (x, noise, a.data, g.data))
+        or (a.data < 0).any() or (g.data < 0).any()
+        or not np.isfinite(gain) or not 0 <= fraction <= 1
+    ):
+        raise ValueError("Invalid station profiles, aperture or response scale")
+    mass = np.asarray(a.sum(axis=1)).ravel()
+    if (mass <= 0).any():
+        raise ValueError("Every beam needs positive station support")
+    a = a.multiply((1.0 / mass)[:, None]).tocsr()
+    fold = np.asarray(a.sum(axis=0)).ravel()
+
+    def residual(data):
+        low = a.T @ (a @ data)
+        return data - np.divide(
+            low, fold[:, None], out=data.copy(), where=fold[:, None] > 0
+        )
+
+    detail = residual(x)
+    power = np.mean(detail**2)
+    reliability = max(0.0, 1.0 - np.mean(residual(noise)**2) / power) if power else 0.0
+    weight = np.asarray(g.sum(axis=1)).ravel()
+    correction = np.divide(
+        g @ detail.ravel(), weight, out=np.zeros_like(weight), where=weight > 0
+    )
+    return fraction * gain * reliability * correction, reliability

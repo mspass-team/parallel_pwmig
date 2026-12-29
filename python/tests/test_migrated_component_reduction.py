@@ -294,6 +294,14 @@ def test_migrate_event_routes_memory_and_disk_components(
                 np.testing.assert_allclose(
                     joint["receiver"].flat[0], expected_value[1] / expected_value[5]
                 )
+                detail = dict(
+                    aperture=[[1, 1]], profiles=[[1.], [-1.]], pre_p=[[0.], [0.]],
+                    footprint=csr_matrix(([1.], ([0], [0])), shape=(size*out_nodes.n3, 2)),
+                    gain=1., fraction=0.5,
+                )
+                enriched = pwmig.migrate_event(**opts, station_detail=detail)
+                first = extract_data_array(enriched).reshape(-1, 6)[0]
+                np.testing.assert_allclose(first[1], expected_value[1] + 0.5*expected_value[5])
                 expected.clear()
                 projected_dask = run(client, True, False, aperture)
                 assert set(expected) == set(beams)

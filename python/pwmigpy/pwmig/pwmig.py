@@ -1209,6 +1209,7 @@ def migrate_event(
     ps_phase_gradient=False,
     transport_s_polarization=False,
     aperture_stencil=None,
+    station_detail=None,
 ):
     """
     Top level map function for pwmig.   pwmig is a "prestack" method
@@ -1234,6 +1235,10 @@ def migrate_event(
       and physical deposition points. Explicit and stored ray kernels may
       shape the response around a traced lag when every delay knot is zero.
       Each Dask task receives its own field.
+    :param station_detail: Optional keyword dictionary for
+      raytrace.station_residual_image. Use native output node order for
+      footprint rows. Requires a matched in-memory migration. The radial
+      numerator receives the correction scaled by matched exposure.
     :param aperture_stencil: Optional callable accepting gridid, native ray
       grid and output image. Return a sparse matrix with one row per native
       node and one column per output node, both flattened in C order
@@ -1337,6 +1342,11 @@ def migrate_event(
     source_collection = pf.get_string("source_collection")
     accumulate = pf.get_bool("accumulate")
     save_components = pf.get_bool("save_components")
+    if station_detail is not None and (
+        not isinstance(station_detail, Mapping) or save_components or not accumulate
+        or weighting_mode(pf) == "solid_angle"
+    ):
+        raise ValueError("station_detail requires matched in-memory migration and a mapping")
     if aperture_stencil is not None:
         if not callable(aperture_stencil):
             raise TypeError("aperture_stencil must be callable")
@@ -1736,6 +1746,13 @@ def migrate_event(
                 print("Time to sum grids=", t3 - t2)
     if aperture_stencil is not None:
         aperture.finish()
+    if station_detail is not None:
+        from pwmigpy.pwmig.raytrace import station_residual_image
+
+        correction, _ = station_residual_image(**station_detail)
+        samples = extract_data_array(migrated_image)
+        samples[..., 1] += samples[..., 5] * correction.reshape(samples.shape[:-1])
+        load_numpy_data(migrated_image, samples)
     return migrated_image
 
 

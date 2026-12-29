@@ -150,3 +150,16 @@ def test_directional_path_elimination_matches_dense_ridge():
     penalty = np.diag([0.] * 3 + [0.1] * 3)
     expected = np.linalg.solve(design.T @ design + penalty, design.T @ data.ravel())
     np.testing.assert_allclose(np.r_[result[:, 0], nuisance[:, 0]], expected)
+
+
+def test_station_detail_preserves_plane_and_gates_noise():
+    from pwmigpy.pwmig.raytrace import station_residual_image
+
+    def project(x, noise):
+        return station_residual_image(
+            [[1, 1]], x, noise, np.eye(2), gain=2.0, fraction=0.5
+        )[0]
+
+    np.testing.assert_allclose(project([[3], [3]], [[0], [0]]), 0)
+    np.testing.assert_allclose(project([[3], [1]], [[0], [0]]), [1, -1])
+    np.testing.assert_allclose(project([[3], [1]], [[1], [-1]]), 0)
