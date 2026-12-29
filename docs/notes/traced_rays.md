@@ -323,6 +323,69 @@ The clean d410 signed gain rose from 0.19 to 0.60. With noise the
 between-direction peak disagreement increased from 18.89 to 20.67 km.
 Higher pooled gain does not establish independent spatial resolution.
 
+### Select station residuals with independent illumination
+
+For a common geographic tile, partition the events into non-overlapping
+azimuth sectors. Each entry in `events` contains the keyword arguments
+for a matched `migrate_event` call with the `station_detail` inputs above.
+The events may use the existing Dask scheduler for their residual beams.
+Use the same radial sign, amplitude convention and physical grid for
+every event.
+
+```python
+from pwmigpy.pwmig.pwmig import migrate_directions
+
+# Eight samples on either side for a 5 km grid. Keep validation data out.
+out = migrate_directions(
+    events, detail_sectors=sector_ids, detail_families=family_ids,
+    detail_half_window=8,
+)
+image, exposure = out["receiver"], out["exposure"]
+```
+
+Within a sector, sum signed residuals with matched exposure at conversion
+points covered by the station footprint. To score sector s, omit the
+entire sector, including its exposure. For the remaining n illuminated
+sectors let x be the sector mean residual. Over the local depth window,
+sum the cross power `(sum x)^2 - sum(x^2)` and divide by the summed
+bound `(n - 1) sum(x^2)`. The ratio, clipped to [0, 1], scales only the
+original residual of s. Its sign and position are unchanged. Two other
+sectors must cover the central voxel. With missing support or incoherent
+peers the matched beam is retained. Negative pair correlations do not
+reverse polarity. There is no target depth or peak alignment.
+
+The driver rejects duplicate sources and families spanning sectors when
+family IDs are supplied. Events in the same sector have one collective
+vote. Without a path solve, the driver pools partial sums per sector and
+reports the equally weighted mean over illuminated sectors. Its exposure
+is the physical sum. Supplying rotations and damping instead passes the
+selected contributions to the joint path inversion. For already migrated
+tiles, `raytrace.directional_detail_weights` exposes the same sector gates.
+
+**Validation.** A leave-one-sector-out gate is an internal estimator.
+For independent testing, remove a whole validation sector and its source
+families before computing any gate, then predict its unmodified beam from
+the training stack. Repeat the full computation for each held-out sector.
+Do not score a pooled stack against any of its own contributors.
+
+### Receiver precision in pwstack
+
+Optionally set the double metadata attribute `pwstack_station_precision`
+on each input Seismogram before pwstack. The native operator defaults
+missing values to 1 and accepts values from 1e-12 through 1. It applies
+the factors after geometric aperture and centroid checks, before summing
+the moveout-corrected samples. The denominator and exported aperture use
+the same factors. Support, geometric taper and slowness remain unchanged.
+Keep the resulting weights when computing station residuals.
+
+For the noise experiment, P is the mean squared pre-P SV RF at each
+station ending five seconds before P. Compute the median B once across
+the entire event, before muting or dividing into pseudostations. Use
+`max(0.15, B / (B + P))`, or unit factors when B is zero. This controls
+the influence of noisy receivers without removing them from the aperture.
+It cannot identify synchronous coda. Keep separate data tags for
+precision-weighted and ordinary beams.
+
 ## Split shear modes on a common S ray
 
 For weak anisotropy with known shear polarizations, supply two modal

@@ -21,7 +21,7 @@ def test_pwstack_normalizes_only_available_shifted_samples(tmp_path):
     shifts = RectangularSlownessGrid("residual", -0.01, 0.0, 0.02, 1.0, 2, 1)
     mute = _TopMute(-100.0, -99.0, "linear")
 
-    def stack(rows, *, export=False):
+    def stack(rows, *, export=False, station_precisions=None):
         gather = SeismogramEnsemble()
         for key, value in dict(
             lat0=0.0,
@@ -34,7 +34,7 @@ def test_pwstack_normalizes_only_available_shifted_samples(tmp_path):
             pwstack_support="stale",
         ).items():
             gather[key] = value
-        for t0, lon, length, bias, live in rows:
+        for index, (t0, lon, length, bias, live) in enumerate(rows):
             tr = Seismogram(length)
             tr.tref = TimeReferenceType.Relative
             tr.dt, tr.t0 = 1.0, t0
@@ -43,6 +43,8 @@ def test_pwstack_normalizes_only_available_shifted_samples(tmp_path):
             np.asarray(tr.data)[:] = np.vstack((signed, -2 * signed, 0.5 * signed))
             if live:
                 tr.set_live()
+            if station_precisions is not None and index in station_precisions:
+                tr["pwstack_station_precision"] = station_precisions[index]
             gather.member.append(tr)
         gather.set_live()
         return pwstack_ensemble(
@@ -96,3 +98,16 @@ def test_pwstack_normalizes_only_available_shifted_samples(tmp_path):
     assert disjoint.dead()
     assert all(d.dead() for d in disjoint.member)
     assert len(disjoint.member) == 2
+
+    collocated = [(0.0, 0.0, 7, 10.0, True), (0.0, 0.0, 7, 40.0, True)]
+    weighted = stack(collocated, export=True, station_precisions={1: 0.25})
+    assert weighted.live and len(weighted.member) == 2
+    tiny = stack(collocated, station_precisions={0: 1.e-4, 1: 2.5e-5})
+    np.testing.assert_allclose(tiny.member[0].data, weighted.member[0].data)
+    assert stack(collocated, station_precisions={0: -1.0}).dead()
+    for beam in weighted.member:
+        expected = 16.0 + np.arange(7)
+        np.testing.assert_allclose(beam.data, [expected, -2 * expected, 0.5 * expected])
+        assert not beam.is_defined("pwstack_support")
+        mass = np.fromstring(beam["residual_psf_aperture"], sep=" ")
+        np.testing.assert_allclose(mass, [5.6, 1.4])

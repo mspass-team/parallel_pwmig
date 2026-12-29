@@ -163,3 +163,19 @@ def test_station_detail_preserves_plane_and_gates_noise():
     np.testing.assert_allclose(project([[3], [3]], [[0], [0]]), 0)
     np.testing.assert_allclose(project([[3], [1]], [[0], [0]]), [1, -1])
     np.testing.assert_allclose(project([[3], [1]], [[1], [-1]]), 0)
+
+
+def test_station_detail_gate_excludes_whole_sector_and_missing_peers():
+    from pwmigpy.pwmig.raytrace import directional_detail_weights
+
+    x = np.array([[9., 9., 9.], [-3., 5., 1.], [1., 1., 1.], [1., -1., 1.]])
+    w = np.ones_like(x)
+    w[-1, -1] = 0
+
+    def gate(radius):
+        return directional_detail_weights(x, w, [0, 0, 1, 2], half_window=radius)[0]
+
+    np.testing.assert_allclose(gate(0), [1., 0., 0.])
+    x[:2] *= 1.e12
+    np.testing.assert_allclose(gate(0), [1., 0., 0.])
+    np.testing.assert_allclose(gate(1), 0., atol=1.e-14)

@@ -302,6 +302,17 @@ def test_migrate_event_routes_memory_and_disk_components(
                 enriched = pwmig.migrate_event(**opts, station_detail=detail)
                 first = extract_data_array(enriched).reshape(-1, 6)[0]
                 np.testing.assert_allclose(first[1], expected_value[1] + 0.5*expected_value[5])
+                events = [dict(opts, sid=str(j), station_detail=detail) for j in range(3)]
+                with pytest.raises(ValueError, match="event family"):
+                    pwmig.migrate_directions(
+                        events, detail_sectors=[0, 1, 2], detail_families=[0, 1, 0]
+                    )
+                directional = pwmig.migrate_directions(
+                    events, detail_sectors=[0, 1, 2], detail_families=[0, 1, 2]
+                )
+                np.testing.assert_allclose(
+                    directional["receiver"].flat[0], first[1] / first[5]
+                )
                 expected.clear()
                 projected_dask = run(client, True, False, aperture)
                 assert set(expected) == set(beams)

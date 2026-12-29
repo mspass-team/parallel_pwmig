@@ -516,6 +516,35 @@ LoggingEnsemble<Seismogram> pwstack_ensemble(LoggingEnsemble<Seismogram>& indata
     It will do nothing if the aperture is constant for all lags */
     taper_weights_array(weights,use_this_sta,dt,aperture_taper_length);
 
+    // Keep geometry QC and the aperture taper independent of receiver precision.
+    // Moveout stacking and aperture export share the resulting weights.
+    vector<double> precision_weights(nsta,1.0), geometric_sum(nsout);
+    const std::string precision_key("pwstack_station_precision");
+    for (i=0; i<nsta; ++i)
+    {
+        const auto& member = indata.member[i];
+        if (member.dead() || !member.is_defined(precision_key))
+            continue;
+        double precision;
+        try
+        {
+            precision=member.get_double(precision_key);
+            if (!(precision>=1.e-12 && precision<=1.0))
+                throw MsPASSError("pwstack_station_precision must be in [1e-12, 1]",
+                                  ErrorSeverity::Invalid);
+        }
+        catch (const MsPASSError& error)
+        {
+            std::ostringstream message;
+            message << base_error << "Invalid receiver precision at member " << i
+                    << ": " << error.what();
+            ensout.elog.log_error(algname,message.str(),ErrorSeverity::Invalid);
+            ensout.kill();
+            return ensout;
+        }
+        precision_weights[i]=precision;
+    }
+
     std::vector<int> first_sample, last_sample;
     if (export_residual_psf_aperture)
     {
@@ -546,6 +575,7 @@ LoggingEnsemble<Seismogram> pwstack_ensemble(LoggingEnsemble<Seismogram>& indata
         for(ju=0;ju<ugrid.uy_size();++ju,++gridid)
         {
             stack.zero();
+            std::fill(geometric_sum.begin(), geometric_sum.end(), 0.0);
             std::fill(stack_weight.begin(), stack_weight.end(), 0.0);
 
             if (export_residual_psf_aperture)
@@ -584,11 +614,12 @@ LoggingEnsemble<Seismogram> pwstack_ensemble(LoggingEnsemble<Seismogram>& indata
                 for (int n=0; n<count; ++n)
                 {
                     const int out = output_start+n;
-                    const double weight = weights(i,out);
+                    const double weight = weights(i,out)*precision_weights[i];
                     if (weight<=0.0)
                         continue;
                     for (int component=0; component<3; ++component)
                         stack(component,out) += weight*member.u(component,input_start+n);
+                    geometric_sum[out] += weights(i,out);
                     stack_weight[out] += weight;
                 }
             }
@@ -598,7 +629,11 @@ LoggingEnsemble<Seismogram> pwstack_ensemble(LoggingEnsemble<Seismogram>& indata
                 if (stack_weight[i]>0.0)
                 {
                     ++supported;
-                    const double denominator = std::max(stack_weight[i], WEIGHT_MINIMUM);
+                    // Preserve the geometric edge taper when every receiver
+                    // precision is rescaled by the same positive constant.
+                    if (geometric_sum[i]<WEIGHT_MINIMUM)
+                        stack_weight[i]=WEIGHT_MINIMUM*(stack_weight[i]/geometric_sum[i]);
+                    const double denominator=stack_weight[i];
                     for (j=0; j<3; ++j)
                         stack(j,i) /= denominator;
                 }
@@ -617,7 +652,8 @@ LoggingEnsemble<Seismogram> pwstack_ensemble(LoggingEnsemble<Seismogram>& indata
                     double mass=0.0;
                     if (last_sample[station]>0)
                         for (int n=first_sample[station]; n<last_sample[station]; ++n)
-                            mass+=weights(station,n)/std::max(stack_weight[n],WEIGHT_MINIMUM);
+                            if (stack_weight[n]>0.0)
+                                mass+=weights(station,n)*precision_weights[station]/stack_weight[n];
                     effective_aperture << mass << ' ';
                 }
                 stackout.put("residual_psf_aperture",effective_aperture.str());

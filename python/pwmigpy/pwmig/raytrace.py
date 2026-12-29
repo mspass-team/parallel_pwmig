@@ -456,3 +456,59 @@ def station_residual_image(aperture, profiles, pre_p, footprint, *, gain, fracti
         g @ detail.ravel(), weight, out=np.zeros_like(weight), where=weight > 0
     )
     return fraction * gain * reliability * correction, reliability
+
+
+def directional_detail_weights(detail, exposure, sectors, *, half_window):
+    """Score each sector using only other sectors at the same conversion point.
+
+    Detail is a signed, normalized station correction, not the beam image.
+    The first axis indexes events, the last indexes native depth samples.
+    Zero exposure indicates absent detail support. Pool events within a
+    sector by exposure, then compare distinct sectors with equal votes.
+    Returns one gate per sector in first-occurrence order. A zero gate
+    retains the original beam. No vertical or lateral shifts are fitted.
+    """
+    from operator import index
+    from scipy.ndimage import uniform_filter1d
+
+    x = np.asarray(detail, dtype=float)
+    w = np.asarray(exposure, dtype=float)
+    sectors = list(sectors)
+    radius = index(half_window)
+    if (
+        x.ndim < 2 or x.shape != w.shape or not x.size or len(sectors) != len(x)
+        or radius < 0 or radius >= x.shape[-1]
+        or not np.isfinite(w).all() or (w < 0).any()
+        or not np.isfinite(x[w > 0]).all()
+    ):
+        raise ValueError("Invalid directional residuals, exposure or depth window")
+    groups = {}
+    for i, key in enumerate(sectors):
+        groups.setdefault(key, []).append(i)
+    if len(groups) < 3:
+        raise ValueError("Station detail selection requires at least three sectors")
+
+    means, live = [], []
+    for ids in groups.values():
+        mass = w[ids].sum(axis=0)
+        value = (np.where(w[ids] > 0, x[ids], 0.0) * w[ids]).sum(axis=0)
+        means.append(np.divide(value, mass, out=np.zeros_like(mass), where=mass > 0))
+        live.append(mass > 0)
+
+    def window(a):
+        return uniform_filter1d(a, 2 * radius + 1, axis=-1, mode="constant")
+
+    gates = {}
+    for held, key in enumerate(groups):
+        # Explicit omission avoids subtracting a large self term from a
+        # nearly equal total. No two events from one sector form a pair.
+        peers = [j for j in range(len(groups)) if j != held]
+        count = sum(live[j].astype(int) for j in peers)
+        total = sum(means[j] for j in peers)
+        power = sum(means[j] ** 2 for j in peers)
+        cross = window(np.where(count >= 2, total**2 - power, 0.0))
+        bound = window((count - 1) * power)
+        valid = (count >= 2) & (bound > 0)
+        gate = np.divide(cross, bound, out=np.zeros_like(bound), where=valid)
+        gates[key] = np.clip(gate, 0.0, 1.0)
+    return gates

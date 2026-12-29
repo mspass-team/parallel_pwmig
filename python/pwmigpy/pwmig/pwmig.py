@@ -1756,24 +1756,65 @@ def migrate_event(
     return migrated_image
 
 
-def migrate_directions(events, rotations, *, damping, steps=20):
-    """Run migrate_event for each direction and separate the radial images.
+def migrate_directions(
+    events, rotations=None, *, damping=None, steps=20,
+    detail_sectors=None, detail_half_window=0, detail_families=None,
+):
+    """Migrate matched events with optional directional station detail.
 
-    events is a sequence of migrate_event keyword dictionaries. Each must
-    return a matched field on the same geographic grid. rotations maps the
-    incident frame to flattened (i, j) nodes for each direction. The final
-    axis retains native GCL depth order. Provide directionally distinct
-    illumination and a positive damping chosen without the test direction.
+    Each event is a migrate_event keyword dictionary on a common grid.
+    With detail_sectors, supply a station_detail dictionary per event and
+    a sector label per event. All members of a sector are excluded when
+    selecting its correction. If related earthquakes have different source
+    IDs, pass detail_families to check disjointness across sectors.
+    The half window is in depth samples. With no rotations, pool by
+    matched exposure within each sector and average illuminated sectors
+    equally. The output exposure is the total physical matched weight.
+    To additionally separate a path field,
+    supply one incident-frame interpolation matrix per event and damping.
+    Do not include validation events in this call.
     """
     import numpy as np
-    from pwmigpy.pwmig.raytrace import separate_directional_paths
+    from pwmigpy.pwmig.raytrace import (
+        directional_detail_weights, separate_directional_paths, station_residual_image,
+    )
 
-    events, rotations = list(events), list(rotations)
-    if len(events) < 2 or len(events) != len(rotations):
-        raise ValueError("Supply one incident transform per direction")
-    numerators, exposures = [], []
+    events = list(events)
+    if rotations is not None:
+        rotations = list(rotations)
+        if len(rotations) != len(events) or damping is None:
+            raise ValueError("Supply one incident transform per event and damping")
+    elif damping is not None or detail_sectors is None:
+        raise ValueError("Specify rotations with damping or directional station detail")
+    if len(events) < 2:
+        raise ValueError("Supply at least two events")
+    if detail_families is not None:
+        detail_families = list(detail_families)
+        if detail_sectors is None or len(detail_families) != len(events):
+            raise ValueError("Supply one family and sector per event")
+    if detail_sectors is not None:
+        detail_sectors = list(detail_sectors)
+        if len(detail_sectors) != len(events) or len(set(detail_sectors)) < 3:
+            raise ValueError("Supply one label per event and at least three sectors")
+        if any(event.get("station_detail") is None for event in events):
+            raise ValueError("Directional selection requires station_detail for every event")
+
+        identities = [(event["dbname"], event["sid"]) for event in events]
+        if len(set(identities)) != len(events):
+            raise ValueError("A source cannot be repeated in directional selection")
+        if detail_families is not None:
+            assigned = {}
+            for family, label in zip(detail_families, detail_sectors):
+                if assigned.setdefault(family, label) != label:
+                    raise ValueError("An event family cannot supply independent sectors")
+
+    numerators, exposures, details, support = [], [], [], []
+    pooled = {}
     first = None
-    for options in events:
+    for index, event in enumerate(events):
+        options = dict(event)
+        if detail_sectors is not None:
+            spec = options.pop("station_detail")
         field = migrate_event(**options)
         if field is None or field.nv != 6:
             raise ValueError("Each direction must return a matched migration grid")
@@ -1782,10 +1823,49 @@ def migrate_directions(events, rotations, *, damping, steps=20):
         elif not first.same_coordinates(field):
             raise ValueError("All directions must share geographic coordinates")
         a = extract_data_array(field).reshape(-1, field.n3, 6)
-        numerators.append(a[..., 1].copy())
-        exposures.append(a[..., 5].copy())
-    receiver, path, weight = separate_directional_paths(
-        numerators, exposures, rotations, damping=damping, steps=steps
-    )
+        # Only the path inversion needs individual events. Otherwise keep
+        # four accumulators per sector, irrespective of earthquake count.
+        key = index if rotations is not None else detail_sectors[index]
+        if key not in pooled:
+            pooled[key] = len(numerators)
+            numerators.append(np.zeros(a.shape[:-1]))
+            exposures.append(np.zeros(a.shape[:-1]))
+            if detail_sectors is not None:
+                details.append(np.zeros(a.shape[:-1]))
+                support.append(np.zeros(a.shape[:-1]))
+        slot = pooled[key]
+        numerators[slot] += a[..., 1]
+        exposures[slot] += a[..., 5]
+        if detail_sectors is not None:
+            correction, _ = station_residual_image(**spec)
+            covered = np.asarray(np.sum(spec["footprint"], axis=1)).reshape(a.shape[:-1]) > 0
+            mass = np.where(covered, a[..., 5], 0.0)
+            details[slot] += mass * correction.reshape(mass.shape)
+            support[slot] += mass
+
+    if detail_sectors is not None:
+        labels = detail_sectors if rotations is not None else list(pooled)
+        means = [
+            np.divide(d, w, out=np.zeros_like(d), where=w > 0)
+            for d, w in zip(details, support)
+        ]
+        gates = directional_detail_weights(
+            means, support, labels, half_window=detail_half_window
+        )
+        for i, sector in enumerate(labels):
+            numerators[i] += gates[sector] * details[i]
+    if rotations is None:
+        weight = sum(exposures)
+        count = sum((w > 0).astype(int) for w in exposures)
+        receiver = sum(
+            np.divide(n, w, out=np.zeros_like(n), where=w > 0)
+            for n, w in zip(numerators, exposures)
+        )
+        receiver /= np.maximum(count, 1)
+        path = None
+    else:
+        receiver, path, weight = separate_directional_paths(
+            numerators, exposures, rotations, damping=damping, steps=steps
+        )
     shape = (first.n1, first.n2, first.n3)
     return dict(receiver=receiver.reshape(shape), path=path, exposure=weight.reshape(shape))
