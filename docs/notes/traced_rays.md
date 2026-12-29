@@ -386,6 +386,48 @@ the influence of noisy receivers without removing them from the aperture.
 It cannot identify synchronous coda. Keep separate data tags for
 precision-weighted and ordinary beams.
 
+### Eight-direction and USArray validation
+
+Two independent elastic solvers used the same fixed 3-D velocity and
+density perturbations, excluded from the layered migration model. Each
+of four real 72-station layouts was illuminated twice. The eight azimuths
+were 32°, 70°, 107°, 144°, 201°, 241°, 281° and 336°. Both interfaces
+had 300 km wavelength and 8 km peak relief, with orthogonal wavevectors.
+Eighteen USArray noise donor earthquakes supplied disjoint groups across
+directions. Each direction had one draw, shared between solvers and
+between flat and rough models, added before P picking and RF estimation.
+The two solver results are averaged descriptively.
+
+The table gives absolute rough-surface peak RMS in km without flat
+subtraction. The signed gain is the in-phase coefficient divided by
+8 km. Each entry lists d410 / d660 on the same 135 / 128 columns.
+The selector used ±40 km in depth and the original half-strength detail.
+
+| Noisy input | Peak RMS (km) | Signed gain |
+| --- | --- | --- |
+| Matched beam | 9.87 / 7.58 | 0.112 / 0.374 |
+| Add station detail | 9.75 / 7.47 | 0.238 / 0.543 |
+| Select with other sectors | 9.87 / 7.57 | 0.113 / 0.375 |
+| Pre-P receiver precision alone | 8.68 / 7.69 | 0.187 / 0.220 |
+
+Without added noise, the selector raised signed gain from 0.144 / 0.309
+to 0.330 / 0.512. With noise only four directions retained nonzero
+pre-P reliability. The selector retained 1–4% of the residual RMS.
+Leaving out one direction, or both directions on one layout, gave no
+consistent improvement in lateral prediction over matched beams.
+Neither clean amplitude nor pooled continuity demonstrates resolution.
+
+On measured USArray data, 257 event-region packets had identical
+control and precision exposure. The family-safe directional test used
+244 packets from 137 earthquakes in eight regions. For each of 60
+region-sector holdouts per depth, the excluded sector and its families
+were absent from all training calculations. The reference was its
+unmodified beam. Relative to the original matched beam, the regional
+median change in held-out peak disagreement was +0.03 / +0.02 km with
+selection and +0.05 / −0.27 km with receiver precision. Precision raised
+target-to-flank contrast by 0.07 / 0.17 dB but did not consistently
+improve lateral similarity. Keep both options off for the baseline.
+
 ## Split shear modes on a common S ray
 
 For weak anisotropy with known shear polarizations, supply two modal
